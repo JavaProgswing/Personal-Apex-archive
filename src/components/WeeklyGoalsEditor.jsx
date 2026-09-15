@@ -147,7 +147,7 @@ function GoalModal({ initial, onClose, onSave }) {
   const canSave = !!g.title?.trim() && (g.target || 0) > 0;
   return (
     <div className="modal-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ width: 420 }}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={g.id ? "Edit goal" : "New goal"} style={{ width: 420 }}>
         <h3 style={{ marginTop: 0 }}>{g.id ? "Edit goal" : "New goal"}</h3>
         <div className="form-row">
           <label>What are you tracking?</label>

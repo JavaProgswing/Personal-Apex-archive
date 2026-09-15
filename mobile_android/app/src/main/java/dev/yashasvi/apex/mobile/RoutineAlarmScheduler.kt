@@ -16,10 +16,14 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 
 const val APEX_ALARM_ACTION = "dev.yashasvi.apex.mobile.ROUTINE_ALARM"
+// Sent by the pre-alarm reminder's "Skip today" action.
+const val APEX_SKIP_WAKE_ACTION = "dev.yashasvi.apex.mobile.SKIP_WAKE_TODAY"
 const val EXTRA_ROUTINE_KIND = "routine_kind"
 private const val REQ_WAKE_ALARM = 7101
 private const val REQ_SLEEP_REMINDER = 7102
 private const val REQ_SNOOZE = 7103
+private const val REQ_WAKE_PRE = 7104
+const val WAKE_PRE_KIND = "wake_pre"
 
 object RoutineAlarmScheduler {
     fun scheduleWakeAndSleep(context: Context, routine: ApexRoutine) {
@@ -36,6 +40,14 @@ object RoutineAlarmScheduler {
             scheduleDaily(context, "wake_alarm", routine.wakeTime, REQ_WAKE_ALARM)
         } else {
             cancelDaily(context, "wake_alarm", REQ_WAKE_ALARM)
+        }
+
+        // Optional gentle heads-up before the wake alarm.
+        val preMin = store.wakePreReminderMinutes
+        if (store.wakeAlarmEnabled && preMin > 0 && !routine.wakeTime.isNullOrBlank()) {
+            scheduleDaily(context, WAKE_PRE_KIND, shiftHhmm(routine.wakeTime, -preMin), REQ_WAKE_PRE)
+        } else {
+            cancelDaily(context, WAKE_PRE_KIND, REQ_WAKE_PRE)
         }
 
         if (store.sleepReminderEnabled && !routine.sleepTime.isNullOrBlank()) {
@@ -55,6 +67,11 @@ object RoutineAlarmScheduler {
         }
         if (kind == "sleep_reminder" && store.sleepReminderEnabled) {
             store.lastSleepTime?.let { scheduleDaily(context, kind, it, REQ_SLEEP_REMINDER) }
+        }
+        if (kind == WAKE_PRE_KIND && store.wakeAlarmEnabled && store.wakePreReminderMinutes > 0) {
+            store.lastWakeTime?.let {
+                scheduleDaily(context, kind, shiftHhmm(it, -store.wakePreReminderMinutes), REQ_WAKE_PRE)
+            }
         }
         if (kind.startsWith(CUSTOM_PREFIX)) {
             val id = kind.removePrefix(CUSTOM_PREFIX)
@@ -221,6 +238,24 @@ object RoutineAlarmScheduler {
         )
     }
 
+    // Shift "HH:mm" by deltaMinutes (may be negative), wrapping around midnight.
+    fun shiftHhmm(hhmm: String, deltaMinutes: Int): String {
+        val parts = hhmm.split(":")
+        val base = LocalTime.of(
+            parts.getOrNull(0)?.toIntOrNull() ?: 7,
+            parts.getOrNull(1)?.toIntOrNull() ?: 0,
+        )
+        val shifted = base.plusMinutes(deltaMinutes.toLong())
+        return String.format("%02d:%02d", shifted.hour, shifted.minute)
+    }
+
+    // The date (yyyy-MM-dd) the wake alarm will next ring — target for a
+    // one-day skip requested from the pre-alarm reminder.
+    fun nextWakeDate(context: Context): String {
+        val t = ApexStore(context).lastWakeTime ?: return java.time.LocalDate.now().toString()
+        return nextOccurrence(t).toLocalDate().toString()
+    }
+
     // Next occurrence of hh:mm, optionally restricted to ISO weekdays
     // (1 = Monday … 7 = Sunday). Empty list = any day.
     private fun nextOccurrence(hhmm: String, days: List<Int> = emptyList()): ZonedDateTime {
@@ -245,12 +280,31 @@ object RoutineAlarmScheduler {
 
 class RoutineAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // "Skip today" tapped on the pre-alarm reminder: mark the next wake
+        // date to skip and dismiss the heads-up. The alarm still fires (and
+        // re-arms tomorrow) but the receiver suppresses the ring below.
+        if (intent.action == APEX_SKIP_WAKE_ACTION) {
+            ApexStore(context).wakeSkipDate = RoutineAlarmScheduler.nextWakeDate(context)
+            RoutineNotificationBridge.cancelWakePreReminder(context)
+            return
+        }
         if (intent.action != APEX_ALARM_ACTION) return
         val kind = intent.getStringExtra(EXTRA_ROUTINE_KIND) ?: return
         // Arm tomorrow's occurrence first — alarms must survive the app never
         // being reopened.
         RoutineAlarmScheduler.rescheduleAfterFire(context, kind)
         val store = ApexStore(context)
+
+        // Pre-alarm heads-up is always a quiet notification, never a ring.
+        if (kind == WAKE_PRE_KIND) {
+            RoutineNotificationBridge.showWakePreReminder(context)
+            return
+        }
+        // Honour a one-day skip requested from the pre-alarm reminder.
+        if (kind == "wake_alarm" && store.wakeSkipDate == java.time.LocalDate.now().toString()) {
+            store.wakeSkipDate = null
+            return
+        }
         val loud = when {
             // Custom alarms are always real alarms — quiet ones are what the
             // sync-API reminders already cover.
@@ -269,6 +323,7 @@ class RoutineAlarmReceiver : BroadcastReceiver() {
 
 object RoutineNotificationBridge {
     private const val SLEEP_CHANNEL_ID = "apex_sleep_quiet"
+    private const val QUIET_BUZZ_CHANNEL_ID = "apex_quiet_buzz"
 
     fun showRoutineNotification(context: Context, kind: String) {
         val store = ApexStore(context)
@@ -280,6 +335,8 @@ object RoutineNotificationBridge {
         val loud = if (isSleep) store.sleepStyle == "alarm" else store.wakeStyle == "alarm"
         val channelId = if (loud) {
             "apex_loud_${wakeSound.toString().hashCode().toString().replace("-", "n")}"
+        } else if (store.quietVibrate) {
+            QUIET_BUZZ_CHANNEL_ID
         } else {
             SLEEP_CHANNEL_ID
         }
@@ -288,12 +345,13 @@ object RoutineNotificationBridge {
             val channel = if (!loud) {
                 NotificationChannel(
                     channelId,
-                    "Apex quiet reminders",
+                    if (store.quietVibrate) "Apex quiet reminders (buzz)" else "Apex quiet reminders",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = "Silent routine reminders from Apex Mobile"
                     setSound(null, null)
-                    enableVibration(false)
+                    enableVibration(store.quietVibrate)
+                    if (store.quietVibrate) vibrationPattern = longArrayOf(0, 250, 150, 250)
                 }
             } else {
                 NotificationChannel(
@@ -340,7 +398,7 @@ object RoutineNotificationBridge {
 
         val notification = builder
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setColor(0xFF38D8C4.toInt())
+            .setColor(0xFF7C5CFF.toInt())
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pending)
@@ -349,5 +407,63 @@ object RoutineNotificationBridge {
             .build()
 
         manager.notify(if (isSleep) REQ_SLEEP_REMINDER else REQ_WAKE_ALARM, notification)
+    }
+
+    private const val WAKE_PRE_CHANNEL_ID = "apex_wake_pre"
+    private const val WAKE_PRE_NOTIF_ID = 7105
+
+    // Silent heads-up posted `wakePreReminderMinutes` before the wake alarm.
+    // Sits quietly in the shade with a "Skip today" action so an early riser
+    // can cancel that morning's alarm without it ever ringing.
+    fun showWakePreReminder(context: Context) {
+        val store = ApexStore(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    WAKE_PRE_CHANNEL_ID,
+                    "Apex pre-alarm reminder",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Silent heads-up shown before the wake alarm"
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
+        }
+        val wake = store.lastWakeTime ?: "--:--"
+        val mins = store.wakePreReminderMinutes
+        val open = PendingIntent.getActivity(
+            context, 7205,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val skip = PendingIntent.getBroadcast(
+            context, 7206,
+            Intent(context, RoutineAlarmReceiver::class.java).setAction(APEX_SKIP_WAKE_ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, WAKE_PRE_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(context).setSound(null)
+        }
+        manager.notify(
+            WAKE_PRE_NOTIF_ID,
+            builder
+                .setSmallIcon(R.drawable.ic_stat_alarm)
+                .setColor(0xFFF5B84B.toInt())
+                .setContentTitle("Wake alarm at $wake")
+                .setContentText("Rings in about $mins min. Skip today if you're already up.")
+                .setContentIntent(open)
+                .addAction(Notification.Action.Builder(null, "Skip today", skip).build())
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun cancelWakePreReminder(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(WAKE_PRE_NOTIF_ID)
     }
 }

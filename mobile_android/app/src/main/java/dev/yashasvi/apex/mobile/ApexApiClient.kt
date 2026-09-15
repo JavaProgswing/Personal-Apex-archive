@@ -32,6 +32,12 @@ data class ApexRoutine(
     val sleepTime: String?,
     val objective: String?,
     val linkedTaskId: String?,
+    // When the wake/sleep times were last deliberately edited (payload.editedAt).
+    // Lets the phone compare a local offline edit against the server copy.
+    val editedAt: String? = null,
+    // Preformatted "Work week 12h 30m / 35h - on pace" line the desktop pushes
+    // in payload.weekWork. Null when no weekly target is set.
+    val weekWorkLine: String? = null,
 )
 
 data class ApexReminder(
@@ -256,7 +262,24 @@ class ApexApiClient(
             sleepTime = json.str("sleep_time"),
             objective = payload?.str("objective"),
             linkedTaskId = json.str("linked_task_id"),
+            editedAt = payload?.str("editedAt"),
+            weekWorkLine = weekWorkLine(payload),
         )
+    }
+
+    // "Work week 12h 30m / 35h - 2h 15m behind" from the desktop's snapshot.
+    private fun weekWorkLine(payload: JSONObject?): String? {
+        val ww = payload?.optJSONObject("weekWork") ?: return null
+        val mins = ww.optInt("minutes", -1)
+        val target = ww.optInt("targetHours", 0)
+        if (mins < 0 || target <= 0) return null
+        val pace = if (ww.optBoolean("onPace", true)) {
+            "on pace"
+        } else {
+            val b = ww.optInt("behindMin", 0)
+            "${b / 60}h ${b % 60}m behind"
+        }
+        return "Work week ${mins / 60}h ${mins % 60}m / ${target}h - $pace"
     }
 
     private fun taskFromJson(item: JSONObject): ApexTask {
@@ -419,6 +442,7 @@ class ApexApiClient(
             sleepTime = json.str("sleep_time"),
             objective = payload?.str("objective"),
             linkedTaskId = json.str("linked_task_id"),
+            editedAt = payload?.str("editedAt"),
         )
     }
 

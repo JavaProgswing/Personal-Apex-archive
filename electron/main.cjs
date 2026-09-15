@@ -56,6 +56,9 @@ const cp = require("./services/cp.cjs");
 const routine = require("./services/routine.cjs");
 const recall = require("./services/recall.cjs");
 const recallModel = require("./services/recall-model.cjs");
+const roadmap = require("./services/roadmap.cjs");
+const folderLock = require("./services/folderLock.cjs");
+const taskTransfer = require("./services/taskTransfer.cjs");
 
 let mainWindow = null;
 let tray = null;
@@ -75,10 +78,13 @@ const appSessionId = `${process.pid}-${Date.now().toString(36)}`;
 let lastCloseRequest = null;
 let appCloseLogged = false;
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+// Visual QA can run beside the user's installed/tray instance without
+// terminating it. The opt-in environment flag is never set in normal builds.
+const isolatedPreview = process.env.APEX_ISOLATED_PREVIEW === "1";
+const hasSingleInstanceLock = isolatedPreview || app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
-} else {
+} else if (!isolatedPreview) {
   app.on("second-instance", (_event, argv = [], workingDirectory = "") => {
     const attemptedAt = new Date().toISOString();
     logRoutineEvent("singleton_second_instance", {
@@ -422,6 +428,10 @@ app.whenReady().then(async () => {
   logAppOpen();
   createWindow();
   try { recall.init(emit); recall.setHooks({ escalate: flashFocusWindow }); } catch (e) { console.error("[recall] init failed:", e); }
+  // Folder lock (distraction block): resume an armed lock across restarts so a
+  // "hold" lock survives a quit. Soft + reversible — only kills processes
+  // launched from locked folders while goals are unmet.
+  try { folderLock.init(emit); folderLock.setHooks({ escalate: flashFocusWindow }); folderLock.resume(); } catch (e) { console.error("[folderLock] init failed:", e); }
   // One-time: prefer the cloud model for speed. Flips a previously local-only
   // pick to cloud-first Auto (reversible in Settings → Recall → Advanced).
   try {
@@ -457,6 +467,9 @@ app.whenReady().then(async () => {
   try {
     startRoutineMonitor();
   } catch (e) { console.warn("[routine] monitor skipped:", e.message); }
+  try {
+    startTimerGuard();
+  } catch (e) { console.warn("[timer-guard] skipped:", e.message); }
 
   // Cloud mobile-wellbeing auto-pull. If the desktop is paired and the user
   // enabled auto-sync, pull the phone's usage now and then every 15 minutes.
@@ -604,7 +617,7 @@ app.on("window-all-closed", () => {
 });
 app.on("before-quit", (event) => {
   let shouldBlock = false;
-  if (hasSingleInstanceLock) {
+  if (hasSingleInstanceLock && !isolatedPreview) {
     try { shouldBlock = shouldBlockAppClose(); } catch {}
   }
   if (shouldBlock) {
@@ -613,7 +626,7 @@ app.on("before-quit", (event) => {
     surfaceRoutineGuard("app-quit");
     return;
   }
-  if (hasSingleInstanceLock) logAppCloseOnce("before-quit");
+  if (hasSingleInstanceLock && !isolatedPreview) logAppCloseOnce("before-quit");
   isQuitting = true;
 });
 
@@ -874,6 +887,30 @@ function startRoutineMonitor() {
           emit("activity:refresh", { source: "routine-pull", days: pulled.daysWritten });
         }
       }
+      // Weekly-pace check: once a day after 18:00, if a weekly work-hours
+      // target is set and the week is >30 min behind pace, say so — while
+      // there's still evening left to close the gap.
+      try {
+        const d = new Date();
+        if (d.getHours() >= 18) {
+          const key = `activity.paceNudged.${d.toLocaleDateString("en-CA")}`;
+          if (db.getSetting(key) !== "1") {
+            const week = db.weekWorkSummary?.();
+            if (week?.targetMin && week.behindMin > 30) {
+              db.setSetting(key, "1");
+              notifier.fire({
+                title: "Behind on the week",
+                body: `${Math.round(week.behindMin / 6) / 10}h behind your ${week.targetHours}h target. An evening block closes the gap.`,
+                kind: "work-pace",
+                payload: week,
+              });
+            } else if (week?.targetMin) {
+              // On pace — mark done silently so we don't recheck all evening.
+              db.setSetting(key, "1");
+            }
+          }
+        }
+      } catch { /* pace nudge is best-effort */ }
       const nudge = routine.nextNudge?.();
       if (!nudge) return;
       emit("routine:nudge", nudge);
@@ -1075,6 +1112,67 @@ ipcMain.handle("tasks:habitStreaksFor", (_e, ids) => db.habitStreaksFor(ids || [
 ipcMain.handle("tasks:today", () => db.tasksForToday());
 ipcMain.handle("tasks:upcoming", (_e, days) => db.tasksUpcoming(days ?? 7));
 ipcMain.handle("tasks:completedOn", (_e, isoDate) => db.tasksCompletedOn(isoDate));
+ipcMain.handle("tasks:importPreview", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile"],
+    filters: [
+      {
+        name: "Task files",
+        extensions: ["json", "csv", "md", "txt"],
+      },
+    ],
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, canceled: true };
+  }
+  try {
+    return await taskTransfer.previewFile(result.filePaths[0]);
+  } catch (error) {
+    return { ok: false, error: error?.message || "Could not read that task file." };
+  }
+});
+ipcMain.handle("tasks:export", async (_e, options = {}) => {
+  const format = ["json", "csv", "md"].includes(options.format)
+    ? options.format
+    : "json";
+  const kind = ["task", "habit", "interest"].includes(options.kind)
+    ? options.kind
+    : "all";
+  const rows = db.listTasks({ kind });
+  const extension = format === "md" ? "md" : format;
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: "Export Apex tasks",
+    defaultPath: "apex-tasks-" + today() + "." + extension,
+    filters: [
+      {
+        name:
+          format === "json"
+            ? "Apex JSON"
+            : format === "csv"
+              ? "Spreadsheet CSV"
+              : "Markdown checklist",
+        extensions: [extension],
+      },
+    ],
+  });
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+  try {
+    await fs.promises.writeFile(
+      result.filePath,
+      taskTransfer.serialize(rows, format),
+      "utf8",
+    );
+    return {
+      ok: true,
+      count: rows.length,
+      fileName: path.basename(result.filePath),
+    };
+  } catch (error) {
+    return { ok: false, error: error?.message || "Could not export tasks." };
+  }
+});
 
 // --- burnout checkins ---
 ipcMain.handle("checkins:today", () => db.getCheckinByDate(today()));
@@ -2050,6 +2148,7 @@ ipcMain.handle("activity:recentPushes", (_e, opts) =>
 );
 ipcMain.handle("activity:totalsOn", (_e, isoDate) => db.activityTotalsOn(isoDate));
 ipcMain.handle("activity:trend", (_e, days) => db.activityTrend(days ?? 7));
+ipcMain.handle("activity:weekWork", () => db.weekWorkSummary());
 ipcMain.handle("activity:topApps", (_e, isoDate, limit) => db.topAppsOn(isoDate ?? today(), limit ?? 10));
 ipcMain.handle("activity:focusBlocks", (_e, isoDate, limit) =>
   db.focusBlocksOn(isoDate ?? today(), limit ?? 12),
@@ -2096,8 +2195,44 @@ function mirrorTimerFocus(row) {
     routine.pushFocus?.({ active: false }).catch?.(() => {});
   }
 }
+// Auto-detect what an unnamed timer is for: fuzzy-match the foreground
+// window title against open tasks (shared significant words); fall back to
+// the window itself. Returns null when there's nothing usable on screen.
+async function detectTimerContext() {
+  try {
+    const fg = await activityTracker.currentWindow?.();
+    const open = (db.listTasks?.({ kind: "task" }) || [])
+      .filter((t) => !t.completed)
+      .sort((a, b) => (a.priority || 3) - (b.priority || 3));
+    const winText = `${fg?.app || ""} ${fg?.title || ""}`.toLowerCase();
+    if (winText.trim()) {
+      let best = null;
+      let bestScore = 0;
+      for (const t of open) {
+        const words = String(t.title || "").toLowerCase().split(/[^a-z0-9+#]+/)
+          .filter((w) => w.length >= 4);
+        const score = words.filter((w) => winText.includes(w)).length;
+        if (score > bestScore) { best = t; bestScore = score; }
+      }
+      if (best && bestScore >= 1) {
+        return { title: best.title, task_id: best.id, category: "productive" };
+      }
+    }
+    if (fg?.title || fg?.app) {
+      const label = String(fg.title || fg.app).trim().slice(0, 60);
+      return {
+        title: `${fg.app}${fg.title ? ` — ${label}` : ""}`.slice(0, 80),
+        category: fg.category === "productive" ? "productive" : undefined,
+      };
+    }
+    // Nothing on screen — fall back to the top open task.
+    if (open[0]) return { title: open[0].title, task_id: open[0].id, category: "productive" };
+  } catch { /* detection is best-effort */ }
+  return null;
+}
+
 ipcMain.handle("timer:active", () => db.getActiveTimer());
-ipcMain.handle("timer:start", (_e, p) => {
+ipcMain.handle("timer:start", async (_e, p) => {
   // If something is already running, finish it cleanly first.
   const existing = db.getActiveTimer();
   const activeZen = db.activeZenSession?.();
@@ -2105,7 +2240,17 @@ ipcMain.handle("timer:start", (_e, p) => {
     return lockedZenStopError(activeZen);
   }
   if (existing) finishTimerToActivity(existing, "interrupted");
-  const row = db.startTimer(p || {});
+  const params = { ...(p || {}) };
+  // No title given → detect from what's on screen / the top task.
+  if (!String(params.title || "").trim()) {
+    const detected = await detectTimerContext();
+    if (detected) {
+      params.title = detected.title;
+      if (detected.task_id && !params.task_id) params.task_id = detected.task_id;
+      if (detected.category && !params.category) params.category = detected.category;
+    }
+  }
+  const row = db.startTimer(params);
   broadcastTimer(row);
   mirrorTimerFocus(row);
   if (activeZen) broadcastZen(activeZen, { timer: row });
@@ -2285,6 +2430,47 @@ function finishTimerToActivity(timer, reason) {
     note: noteParts.join(" "),
   });
   return { id, minutes };
+}
+
+// --- Task-timer distraction guard --------------------------------------------
+// Zen enforces its own allow/block lists; plain PRODUCTIVE timers get this
+// lighter strict guard: sitting on a distraction app while a task block runs
+// raises Apex and fires a nudge, once a minute at most. Off switch:
+// settings key timer.strictGuard = "0" (default ON).
+let timerGuardPoll = null;
+let timerGuardLastAt = 0;
+const TIMER_GUARD_MS = 5_000;
+const TIMER_GUARD_REPEAT_MS = 60_000;
+
+function startTimerGuard() {
+  if (timerGuardPoll) return;
+  timerGuardPoll = setInterval(() => {
+    timerGuardTick().catch(() => {});
+  }, TIMER_GUARD_MS);
+}
+
+async function timerGuardTick() {
+  // Cheap early-outs first — currentWindow() spawns a PowerShell probe, so
+  // never pay for it unless a productive timer is actually running.
+  if (db.getSetting("timer.strictGuard") === "0") return;
+  const t = db.getActiveTimer?.();
+  if (!t || t.category !== "productive") return;
+  if (db.activeZenSession?.()) return; // Zen already enforcing
+  const fg = await activityTracker.currentWindow?.();
+  if (!fg || fg.category !== "distraction" || isApexWindow(fg)) return;
+  const now = Date.now();
+  if (now - timerGuardLastAt < TIMER_GUARD_REPEAT_MS) return;
+  timerGuardLastAt = now;
+  flashFocusWindow();
+  emit("timer:guard", { app: fg.app, title: fg.title, task: t.title });
+  try {
+    notifier.fire({
+      title: "Focus block running",
+      body: `${fg.app} is a distraction — back to "${t.title}".`,
+      kind: "timer-guard",
+      payload: { app: fg.app, task: t.title },
+    });
+  } catch { /* notifier may be disabled */ }
 }
 
 // --- Zen mode ---------------------------------------------------------------
@@ -2673,6 +2859,25 @@ ipcMain.handle("tracker:categorize", (_e, app, category) => {
   const r = db.reclassifyAppCategory(app, category, { days: 30 });
   return { ok: true, updated: r.updated };
 });
+
+// --- roadmap import + folder lock ---
+// Import goals from a roadmap-tracker HTML file → kind:'task' rows tagged
+// 'roadmap'. The renderer picks the file via dialog:pickFile, then calls this.
+ipcMain.handle("roadmap:import", (_e, filePath) => roadmap.importFromFile(filePath));
+ipcMain.handle("roadmap:stats", () => roadmap.stats());
+
+ipcMain.handle("folderLock:status", () => folderLock.status());
+ipcMain.handle("folderLock:start", () => folderLock.start());
+ipcMain.handle("folderLock:stop", () => folderLock.stop());
+ipcMain.handle("folderLock:arm", (_e, cfg) => folderLock.arm(cfg || {}));
+ipcMain.handle("folderLock:setConfig", (_e, cfg) => folderLock.setConfig(cfg || {}));
+ipcMain.handle("folderLock:addFolder", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory"] });
+  if (res.canceled || !res.filePaths[0]) return folderLock.status();
+  const r = folderLock.addFolder(res.filePaths[0]);
+  return { ...folderLock.status(), error: r.ok ? null : r.error };
+});
+ipcMain.handle("folderLock:removeFolder", (_e, p) => { folderLock.removeFolder(p); return folderLock.status(); });
 
 // --- mobile wellbeing (ADB) ---
 ipcMain.handle("wellbeing:devices", () => wellbeing.devices());

@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld("apex", {
     today: () => invoke("tasks:today"),
     upcoming: (days) => invoke("tasks:upcoming", days),
     completedOn: (d) => invoke("tasks:completedOn", d),
+    importPreview: () => invoke("tasks:importPreview"),
+    export: (options) => invoke("tasks:export", options),
   },
   checkins: {
     today: () => invoke("checkins:today"),
@@ -292,6 +294,7 @@ contextBridge.exposeInMainWorld("apex", {
     recentPushes: (opts) => invoke("activity:recentPushes", opts),
     totalsOn: (d) => invoke("activity:totalsOn", d),
     trend: (days) => invoke("activity:trend", days),
+    weekWork: () => invoke("activity:weekWork"),
     topApps: (d, limit) => invoke("activity:topApps", d, limit),
     focusBlocks: (d, limit) => invoke("activity:focusBlocks", d, limit),
     daySummary: (d) => invoke("activity:daySummary", d),
@@ -319,6 +322,25 @@ contextBridge.exposeInMainWorld("apex", {
     categorize: (app, category) => invoke("tracker:categorize", app, category),
     onNudge: (h) => on("activity:nudge", h),
     onSessionEnded: (h) => on("activity:sessionEnded", h),
+  },
+  // Import goals from a roadmap-tracker HTML file into Apex tasks.
+  roadmap: {
+    import: (filePath) => invoke("roadmap:import", filePath),
+    stats: () => invoke("roadmap:stats"),
+  },
+  // Folder lock — kills processes launched from locked folders until the
+  // roadmap-goal threshold is met. Soft + reversible; Windows-only.
+  folderLock: {
+    status: () => invoke("folderLock:status"),
+    start: () => invoke("folderLock:start"),
+    stop: () => invoke("folderLock:stop"),
+    arm: (cfg) => invoke("folderLock:arm", cfg),
+    setConfig: (cfg) => invoke("folderLock:setConfig", cfg),
+    addFolder: () => invoke("folderLock:addFolder"),
+    removeFolder: (p) => invoke("folderLock:removeFolder", p),
+    onBlocked: (h) => on("folderLock:blocked", h),
+    onReleased: (h) => on("folderLock:released", h),
+    onUpdate: (h) => on("folderLock:update", h),
   },
   wellbeing: {
     devices: () => invoke("wellbeing:devices"),

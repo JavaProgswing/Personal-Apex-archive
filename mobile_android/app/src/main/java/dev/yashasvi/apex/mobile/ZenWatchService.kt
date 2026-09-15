@@ -47,7 +47,7 @@ class ZenWatchService : Service() {
     private var intensity: String = "strict"
     private var lastNudgeAt = 0L
     private var lastNudgePkg = ""
-    private val accentColor = Color.parseColor("#2EC7B4")
+    private val accentColor = Color.parseColor("#7C5CFF")
 
     private data class Enforcement(
         val bounce: Boolean,
@@ -114,7 +114,14 @@ class ZenWatchService : Service() {
     private fun ensureChannels(manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Apex focus guard", NotificationManager.IMPORTANCE_LOW),
+            // MIN so the always-on guard notification collapses to the bottom of
+            // the shade with no status-bar icon while idle — it must stay a
+            // foreground service to poll, but shouldn't nag. Alerting during a
+            // block rides the separate NUDGE/REMIND channels below.
+            NotificationChannel(CHANNEL_ID, "Apex focus guard", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Silent, always-on marker that the focus guard is running"
+                setShowBadge(false)
+            },
         )
         manager.createNotificationChannel(
             NotificationChannel(NUDGE_CHANNEL_ID, "Apex focus violations", NotificationManager.IMPORTANCE_HIGH),
@@ -437,7 +444,7 @@ class ZenWatchService : Service() {
         }
         return b
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setColor(Color.parseColor("#38D8C4"))
+            .setColor(Color.parseColor("#7C5CFF"))
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
     }
@@ -448,7 +455,9 @@ class ZenWatchService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "apex_zen_watch"
+        // v2: recreated at IMPORTANCE_MIN. A channel's importance can't be
+        // lowered after creation, so the quieter guard needs a fresh id.
+        private const val CHANNEL_ID = "apex_zen_watch_v2"
         private const val NUDGE_CHANNEL_ID = "apex_zen_nudge"
         private const val REMIND_CHANNEL_ID = "apex_focus_remind"
         private const val FG_ID = 7402

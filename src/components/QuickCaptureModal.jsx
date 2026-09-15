@@ -69,7 +69,12 @@ export default function QuickCaptureModal({ open, onClose, onCreated }) {
       }}
       onClick={(e) => e.target === e.currentTarget && onClose?.()}
     >
-      <div className="quick-capture-palette" style={{
+      <div
+        className="quick-capture-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick capture"
+        style={{
         width: "100%",
         maxWidth: 600,
         background: "var(--bg-elev)",
@@ -91,6 +96,7 @@ export default function QuickCaptureModal({ open, onClose, onCreated }) {
           }}>+</div>
           <input
             ref={inputRef}
+            aria-label="What needs doing?"
             value={text}
             placeholder="Quick capture - what needs doing?"
             onChange={(e) => setText(e.target.value)}

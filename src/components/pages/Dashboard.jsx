@@ -104,25 +104,19 @@ export default function Dashboard({ go }) {
   const [burnoutReport, setBurnoutReport] = useState(null);
   const [recentBurnout, setRecentBurnout] = useState([]);
 
-  // CP moved to a modal; we only keep a boolean for "has any cached CP at all"
-  // so the header chip can light up conditionally.
-  const [selfCp, setSelfCp] = useState(null);
-  const [showCp, setShowCp] = useState(false);
-
   const [trackerStatus, setTrackerStatus] = useState(null);
   const [todayTotals, setTodayTotals] = useState(null);
   const [trend, setTrend] = useState([]);
   const [topApps, setTopApps] = useState([]);
   const [focusBlocks, setFocusBlocks] = useState([]);
   const [zenActive, setZenActive] = useState(false);
+  const [zenOpenSignal, setZenOpenSignal] = useState(0);
   const [topAppsDate, setTopAppsDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
   const [hiddenCats, setHiddenCats] = useState(() => new Set()); // toggleable legend
 
   const [toast, setToast] = useState(null);
-  const [showAskApex, setShowAskApex] = useState(false);
-  const [showDaySummary, setShowDaySummary] = useState(false);
   // Per-day class overrides — click a row to edit/cancel, or "+ Extra
   // class" to add a one-off entry to today's schedule.
   const [editingClass, setEditingClass] = useState(null);
@@ -305,14 +299,13 @@ export default function Dashboard({ go }) {
   }
 
   async function refresh(firstMount = false) {
-    const [g, s, t, c, sched, latest, cpCache, ts] = await Promise.all([
+    const [g, s, t, c, sched, latest, ts] = await Promise.all([
       api.goals.list(),
       api.streak.status(),
       api.tasks.today(),
       api.checkins.today(),
       api.schedule.today(),
       api.burnout.latestReport(),
-      api.cp.selfCached(),
       api.tracker.status().catch(() => null),
     ]);
     setGoals(g);
@@ -329,7 +322,6 @@ export default function Dashboard({ go }) {
         note: c.note ?? "",
       });
     if (latest?.payload) setBurnoutReport(latest.payload);
-    if (cpCache) setSelfCp(cpCache);
     // Lightweight: pull last 7 days of risk scores for the trend strip
     if (api.burnout?.recent) {
       api.burnout.recent(7).then((rows) => setRecentBurnout(rows || [])).catch(() => {});
@@ -536,92 +528,6 @@ export default function Dashboard({ go }) {
     return acc;
   }, [trend]);
 
-  const cpHasAny = !!(
-    selfCp &&
-    (selfCp.leetcode || selfCp.codeforces || selfCp.codechef)
-  );
-
-  // Build a markdown brief of today — classes, open tasks, weekly goals, streak.
-  // Useful to paste into a standup chat, a journal, or a second-brain app.
-  function buildTodayBrief() {
-    const dateLabel = new Date().toLocaleDateString(undefined, {
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-    });
-    const out = [];
-    out.push(`# Brief · ${dateLabel}`);
-    const subParts = [];
-    if (dayOrder) subParts.push(`Day order ${dayOrder}`);
-    else subParts.push("weekend");
-    if (streak?.streak) subParts.push(`${streak.streak}-day streak`);
-    if (typeof risk === "number") subParts.push(`burnout ${risk}/10`);
-    out.push(subParts.join(" · "));
-    out.push("");
-
-    if (Array.isArray(classes) && classes.length) {
-      out.push("## Classes");
-      for (const c of classes) {
-        const time =
-          c.start_time && c.end_time
-            ? `${c.start_time}–${c.end_time}`
-            : c.start_time || "";
-        const room = c.room ? ` · ${c.room}` : "";
-        const subj = c.subject || c.code || "Class";
-        out.push(`- ${time ? time + " " : ""}${subj}${room}`);
-      }
-      out.push("");
-    }
-
-    const openTasks = (tasks || []).filter((t) => !t.completed);
-    const doneTasks = (tasks || []).filter((t) => t.completed);
-    if (tasks?.length) {
-      out.push(`## Tasks (${doneTasks.length}/${tasks.length} done)`);
-      for (const t of openTasks.slice(0, 12)) {
-        const p = t.priority ? `P${t.priority} ` : "";
-        out.push(`- [ ] ${p}${t.title}`);
-      }
-      for (const t of doneTasks.slice(0, 8)) {
-        out.push(`- [x] ${t.title}`);
-      }
-      out.push("");
-    }
-
-    if (Array.isArray(goals) && goals.length) {
-      out.push("## Weekly goals");
-      for (const g of goals) {
-        const done = (g.current ?? 0) >= (g.target ?? 0) && (g.target ?? 0) > 0;
-        out.push(
-          `- ${done ? "[x]" : "[ ]"} ${g.title} · ${g.current ?? 0}/${g.target ?? 0}`,
-        );
-      }
-      out.push("");
-    }
-
-    return out.join("\n").trim() + "\n";
-  }
-
-  async function copyTodayBrief() {
-    const text = buildTodayBrief();
-    try {
-      await navigator.clipboard.writeText(text);
-      setToast({
-        kind: "info",
-        title: "Brief copied",
-        msg: "Paste it anywhere — standup, journal, second-brain.",
-      });
-      setTimeout(() => setToast(null), 3000);
-    } catch {
-      setToast({
-        kind: "warn",
-        title: "Copy failed",
-        msg: "Select & copy from the box below instead.",
-      });
-      setTimeout(() => setToast(null), 4000);
-    }
-  }
-
   return (
     <>
       {/* Header */}
@@ -744,9 +650,15 @@ export default function Dashboard({ go }) {
           app shows up in Top apps), but the live timer is the explicit
           time the user has agreed to spend on something. */}
       {!zenActive && (
-        <LiveTimer tasks={tasks} onChanged={() => refreshActivity()} />
+        <LiveTimer
+          tasks={tasks}
+          onChanged={() => refreshActivity()}
+          onZen={() => setZenOpenSignal((value) => value + 1)}
+        />
       )}
       <ZenMode
+        openSignal={zenOpenSignal}
+        hideIdle
         onChanged={() => refreshActivity()}
         onActiveChange={(isActive) => setZenActive(!!isActive)}
       />
@@ -838,6 +750,15 @@ export default function Dashboard({ go }) {
                   (isOptional ? " optional" : "")
                 }
                 onClick={() => setEditingClass(c)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setEditingClass(c);
+                  }
+                }}
+                aria-label={"Edit " + c.subject + ", " + c.start_time + " to " + c.end_time}
                 title={
                   isOptional
                     ? "Marked optional — click to change"
@@ -927,6 +848,7 @@ export default function Dashboard({ go }) {
               {goals.length} hit
             </span>
           </div>
+          <WeekWorkStrip />
           <div className="scroll-body">
           {goals.length === 0 && (
             <div className="muted goal-empty">
@@ -987,32 +909,6 @@ export default function Dashboard({ go }) {
         </div>
       </div>
 
-      <DashboardToolsCard
-        selfCp={selfCp}
-        cpHasAny={cpHasAny}
-        onAsk={() => setShowAskApex(true)}
-        onOpenSummary={() => setShowDaySummary(true)}
-        onOpenCp={() => setShowCp(true)}
-        onRefreshCp={async () => {
-          const r = await api.cp.self();
-          if (r?.results) {
-            setSelfCp({ ...r.results, cached_at: new Date().toISOString() });
-            setToast({
-              kind: "success",
-              title: "CP refreshed",
-              msg: "Your competitive-programming snapshot is up to date.",
-            });
-            setTimeout(() => setToast(null), 3000);
-          }
-        }}
-        onCopyBrief={copyTodayBrief}
-      />
-
-      {/* Reflect row — private journal. The focus timer was retired in
-          favour of LiveTimer at the top, which subsumes its functionality
-          (task selection + auto-log + AI awareness). */}
-      <DayNoteCard model={planCard.model} ollamaOk={planCard.ollamaOk} />
-
       {/* Unified Activity section — stats, trail, top apps, tracker controls */}
       <ActivitySection
         trend={trend}
@@ -1053,45 +949,6 @@ export default function Dashboard({ go }) {
         }}
         onOpenSettings={() => go("settings")}
       />
-
-      {showAskApex && (
-        <AskApexDrawer
-          model={planCard.model}
-          ollamaOk={planCard.ollamaOk}
-          tasks={tasks}
-          classes={classes}
-          dayOrder={dayOrder}
-          trackerStatus={trackerStatus}
-          todayTotals={todayTotals}
-          trend={trend}
-          topApps={topApps}
-          checkin={checkin}
-          burnoutReport={burnoutReport}
-          onClose={() => setShowAskApex(false)}
-        />
-      )}
-
-      {showDaySummary && (
-        <DaySummaryModal
-          onClose={() => setShowDaySummary(false)}
-          onAsk={() => {
-            setShowDaySummary(false);
-            setShowAskApex(true);
-          }}
-        />
-      )}
-
-      {showCp && selfCp && (
-        <CpSelfModal
-          selfCp={selfCp}
-          onClose={() => setShowCp(false)}
-          onRefresh={async () => {
-            const r = await api.cp.self();
-            if (r?.results)
-              setSelfCp({ ...r.results, cached_at: new Date().toISOString() });
-          }}
-        />
-      )}
 
       {toast && (
         <div className={`toast toast-${toast.kind}`}>
@@ -1758,6 +1615,16 @@ function ActivitySection({
                   className={"trail-day" + (isSel ? " sel" : "")}
                   title={d.date}
                   onClick={() => setTopAppsDate(d.date)}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSel}
+                  aria-label={weekday + " " + d.date.slice(8) + ", " + Math.round(total) + " minutes tracked"}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setTopAppsDate(d.date);
+                    }
+                  }}
                   onMouseEnter={() => setHover({ date: d.date, day: d })}
                   onMouseLeave={() => setHover(null)}
                 >
@@ -2273,7 +2140,7 @@ function DashboardToolsCard({
           <div>
             <strong>CP snapshot</strong>
             <small className="muted">
-              {cpHasAny ? `${cpLine}${solvedToday ? ` · ${solvedToday} solved today` : ""}` : "Connect handles in Settings, then refresh."}
+              {cpHasAny ? `${cpLine}${solvedToday ? ` · ${solvedToday} solved today` : ""}` : "Connect handles in Practice, then refresh."}
             </small>
           </div>
           <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
@@ -4884,6 +4751,87 @@ function DayNoteCard({ model, ollamaOk }) {
   );
 }
 
+// ─── WeekWorkStrip ───────────────────────────────────────────────────────
+// Productive hours this week vs the target set in Settings → Activity.
+// Fill = logged, tick = where pace says you should be by end of today.
+// Click the target to edit it in place; Mon–Sun mini bars show the shape of
+// the week. Hidden entirely when the target is 0/off.
+function WeekWorkStrip() {
+  const [week, setWeek] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+
+  async function load() {
+    try { setWeek((await api.activity?.weekWork?.()) || null); } catch { /* ignore */ }
+  }
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5 * 60 * 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  async function saveTarget() {
+    const v = Math.max(0, Math.min(100, Math.round(+draft || 0)));
+    setEditing(false);
+    try {
+      await api.settings?.set?.("activity.weeklyTargetHours", String(v));
+      await load();
+    } catch { /* ignore */ }
+  }
+
+  if (!week || (!week.targetMin && !editing)) return null;
+  const pct = week.targetMin ? Math.min(100, (week.minutes / week.targetMin) * 100) : 0;
+  const pace = week.targetMin ? Math.min(100, (week.expectedMin / week.targetMin) * 100) : 0;
+  const todayIdx = (new Date().getDay() + 6) % 7; // 0 = Monday
+  const maxDay = Math.max(60, ...week.days.map((d) => d.minutes));
+  return (
+    <div className="week-work" title={`Productive time this week vs ${week.targetHours}h target — tick marks today's expected pace`}>
+      <div className="week-work-head">
+        <span className="muted">Work hours</span>
+        <span>
+          {fmtMinutes(week.minutes)} /{" "}
+          {editing ? (
+            <input
+              className="ww-target-input"
+              type="number" min={0} max={100} autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={saveTarget}
+              onKeyDown={(e) => { if (e.key === "Enter") saveTarget(); if (e.key === "Escape") setEditing(false); }}
+            />
+          ) : (
+            <button
+              type="button" className="ww-target"
+              title="Click to change the weekly target"
+              onClick={() => { setDraft(String(week.targetHours)); setEditing(true); }}
+            >
+              {week.targetHours}h
+            </button>
+          )}
+          <span className={week.onPace ? "ww-ok" : "ww-behind"}>
+            {" "}· {week.onPace ? "on pace" : `${fmtMinutes(week.behindMin)} behind`}
+          </span>
+        </span>
+      </div>
+      <div className="week-work-bar">
+        <span className="ww-fill" style={{ width: pct + "%" }} />
+        <span className="ww-pace" style={{ left: pace + "%" }} />
+      </div>
+      <div className="ww-days">
+        {week.days.map((d, i) => (
+          <span
+            key={d.date}
+            className={"ww-day" + (i === todayIdx ? " today" : "") + (i > todayIdx ? " future" : "")}
+            title={`${d.date} · ${fmtMinutes(d.minutes)}`}
+          >
+            <i style={{ height: Math.max(2, Math.round((d.minutes / maxDay) * 100)) + "%" }} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── DayNoteTaskChips ────────────────────────────────────────────────────
 // Structured task notes alongside the free text: today's completed tasks
 // plus a day recap, one tap each. Clicking inserts a "• [Task] — " line into
@@ -6705,4 +6653,3 @@ function tryParse(raw) {
     return null;
   }
 }
-

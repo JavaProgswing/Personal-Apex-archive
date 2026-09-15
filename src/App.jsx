@@ -2,10 +2,13 @@ import React, { useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
 import QuickCaptureModal from "./components/QuickCaptureModal.jsx";
+import PageErrorBoundary from "./components/PageErrorBoundary.jsx";
 import Dashboard from "./components/pages/Dashboard.jsx";
-import Tasks from "./components/pages/Tasks.jsx";
-import Upcoming from "./components/pages/Upcoming.jsx";
+import Plan from "./components/pages/Plan.jsx";
+import Journal from "./components/pages/Journal.jsx";
+import Insights from "./components/pages/Insights.jsx";
 import People from "./components/pages/People.jsx";
+import Practice from "./components/pages/Practice.jsx";
 import Settings from "./components/pages/Settings.jsx";
 import Spotify from "./components/pages/Spotify.jsx";
 import api from "./lib/api.js";
@@ -15,25 +18,63 @@ import useRecallRecorder from "./hooks/useRecallRecorder.js";
 // Timetable is retired - replaced by Upcoming (schedule + college tasks).
 // Interests are merged into Tasks via a `kind` filter.
 const PAGES = {
-  dashboard: { label: "Dashboard", Comp: Dashboard },
-  upcoming:  { label: "Upcoming",  Comp: Upcoming },
-  tasks:     { label: "Tasks",     Comp: Tasks },
-  people:    { label: "People",    Comp: People },
-  spotify:   { label: "Spotify",   Comp: Spotify  },
+  today:     { label: "Today",     Comp: Dashboard },
+  plan:      { label: "Plan",      Comp: Plan },
+  journal:   { label: "Journal",   Comp: Journal },
+  insights:  { label: "Insights",  Comp: Insights },
+  network:   { label: "Network",   Comp: People },
+  practice:  { label: "Practice",  Comp: Practice },
   settings:  { label: "Settings",  Comp: Settings },
+  "plan-schedule": { label: "Plan", Comp: Plan, hidden: true },
+  music:      { label: "Music",     Comp: Spotify, hidden: true },
 };
+
+const NAV_PAGES = Object.fromEntries(
+  Object.entries(PAGES).filter(([, value]) => !value.hidden),
+);
+
+const LEGACY_ROUTES = {
+  dashboard: "today",
+  tasks: "plan",
+  upcoming: "plan-schedule",
+  schedule: "plan-schedule",
+  habits: "plan",
+  brain: "plan",
+  people: "network",
+  activity: "insights",
+  wellbeing: "insights",
+  cp: "practice",
+  apex: "today",
+  spotify: "music",
+};
+
+function normalizeRoute(route) {
+  const next = LEGACY_ROUTES[route] || route;
+  return PAGES[next] ? next : "today";
+}
 
 export default function App() {
   // App-root recorder: streams loopback audio to main while a Recall session
   // with audio is armed (no-op otherwise).
   useRecallRecorder();
-  const [page, setPage] = useState("dashboard");
+  const [page, setPage] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("apex.lastPage");
+      return normalizeRoute(saved);
+    } catch {
+      return "today";
+    }
+  });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [closeRequest, setCloseRequest] = useState(null);
   const [routineNudge, setRoutineNudge] = useState(null);
 
-  // Hydrate the theme on mount. Default = "apex-focus". Stored in settings as
+  function navigate(route) {
+    setPage(normalizeRoute(route));
+  }
+
+  // Hydrate the theme on mount. Default = "dark". Stored in settings as
   // `ui.theme`; applied via a data attr on <html> so the CSS theme blocks
   // pick it up. Settings → Appearance writes to the same key. We also
   // re-apply any custom accent override (`ui.customAccent`), high-contrast
@@ -42,14 +83,14 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        // Curated catalog (2026-06-13): apex-focus, slate, sand, moss,
-        // obsidian, default-light. Map any stored legacy/removed key (library,
-        // tokyo-night, …) onto the nearest survivor and persist the fix.
-        const KNOWN = ["apex-focus", "slate", "sand", "moss", "obsidian", "default-light"];
-        const LIGHT_LEGACY = ["paper", "solarized-light", "latte", "default-light"];
-        let t = (await api.settings?.get?.("ui.theme")) || "apex-focus";
+        // One base theme, two modes (2026-07-02): dark / light. Any stored
+        // key from the old multi-theme catalog maps onto the nearest mode
+        // and the fix is persisted.
+        const KNOWN = ["dark", "light"];
+        const LIGHT_LEGACY = ["paper", "solarized-light", "latte", "default-light", "light"];
+        let t = (await api.settings?.get?.("ui.theme")) || "dark";
         if (!KNOWN.includes(t)) {
-          t = LIGHT_LEGACY.includes(t) ? "default-light" : "apex-focus";
+          t = LIGHT_LEGACY.includes(t) ? "light" : "dark";
           try { api.settings?.set?.("ui.theme", t); } catch { /* keep going */ }
         }
         if (!cancelled) document.documentElement.dataset.theme = t;
@@ -83,7 +124,7 @@ export default function App() {
           } catch { /* invalid json - ignore */ }
         }
       } catch {
-        document.documentElement.dataset.theme = "apex-focus";
+        document.documentElement.dataset.theme = "dark";
       }
     })();
     return () => { cancelled = true; };
@@ -101,13 +142,21 @@ export default function App() {
         setPaletteOpen((v) => !v);
       }
       if (e.key === "Escape") {
-        if (quickOpen) setQuickOpen(false);
+        if (closeRequest) setCloseRequest(null);
+        else if (quickOpen) setQuickOpen(false);
         else if (paletteOpen) setPaletteOpen(false);
+        else if (routineNudge) setRoutineNudge(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [quickOpen, paletteOpen]);
+  }, [closeRequest, quickOpen, paletteOpen, routineNudge]);
+
+  // Keep the user's place between restarts and expose a useful window title.
+  useEffect(() => {
+    try { window.localStorage.setItem("apex.lastPage", page); } catch { /* optional */ }
+    document.title = `${PAGES[page].label} - Apex`;
+  }, [page]);
 
   // Subscribe to the global Ctrl/Cmd+Shift+N shortcut from main.cjs so the
   // capture also opens when Apex isn't focused.
@@ -133,19 +182,29 @@ export default function App() {
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <Sidebar
-        current={page}
-        onChange={setPage}
-        pages={PAGES}
+        current={page === "plan-schedule" ? "plan" : page}
+        onChange={navigate}
+        pages={NAV_PAGES}
         onPalette={() => setPaletteOpen(true)}
       />
-      <div className="main">
-        <Active go={setPage} />
-      </div>
+      <main className="main" id="main-content" tabIndex="-1">
+        <div className="sr-only" role="status" aria-live="polite">
+          {PAGES[page].label} page
+        </div>
+        <PageErrorBoundary
+          key={page}
+          label={PAGES[page].label}
+          onNavigate={navigate}
+        >
+          <Active go={navigate} route={page} />
+        </PageErrorBoundary>
+      </main>
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onNavigate={setPage}
+        onNavigate={navigate}
       />
       <QuickCaptureModal
         open={quickOpen}
@@ -180,7 +239,7 @@ function RoutineNudgeToast({ nudge, onClose }) {
     }
   }
   return (
-    <div className="routine-toast">
+    <div className="routine-toast" role="status" aria-live="polite">
       <div>
         <strong>{nudge.title || "Routine reminder"}</strong>
         <small className="muted">{nudge.body || "Mark this done or hide this reminder."}</small>
@@ -246,10 +305,16 @@ function CloseReasonModal({ request, onClose }) {
 
   return (
     <div className="modal-scrim close-reason-scrim">
-      <div className="modal close-reason-modal" style={{ maxWidth: 520 }}>
+      <div
+        className="modal close-reason-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="close-reason-title"
+        style={{ maxWidth: 520 }}
+      >
         <div className="row between" style={{ alignItems: "flex-start" }}>
           <div>
-            <h3 style={{ margin: 0 }}>Before Apex closes</h3>
+            <h3 id="close-reason-title" style={{ margin: 0 }}>Before Apex closes</h3>
             <small className="muted">
               {activeWork
                 ? "A focus block is running. Save the reason so today's log stays honest."

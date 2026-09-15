@@ -36,6 +36,13 @@ class WellbeingSyncWorker(
         // killed it; this periodic tick is the background safety net.
         if (store.blockerEnabled) ZenWatchService.start(applicationContext)
 
+        // Refresh deadline schedules even when usage sharing is disabled.
+        // Tasks are account data, not Digital Wellbeing telemetry.
+        if (store.taskRemindersEnabled) {
+            runCatching { client.tasks() }
+                .onSuccess { TaskReminderScheduler.reconcile(applicationContext, it) }
+        }
+
         if (!store.shareUsage) return Result.success()
         if (!WellbeingReader.hasUsageAccess(applicationContext)) {
             // Permission revoked; retry later rather than failing hard.

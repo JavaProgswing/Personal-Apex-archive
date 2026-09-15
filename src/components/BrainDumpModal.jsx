@@ -26,6 +26,8 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
   const [creating, setCreating] = useState(false);
   const [courseContext, setCourseContext] = useState(null);
   const [includeCourseContext, setIncludeCourseContext] = useState(true);
+  const [readingFile, setReadingFile] = useState(false);
+  const [sourceName, setSourceName] = useState("");
   const textRef = useRef(null);
 
   useEffect(() => {
@@ -45,6 +47,8 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
       setTasks([]);
       setCourseContext(null);
       setIncludeCourseContext(true);
+      setReadingFile(false);
+      setSourceName("");
     }
   }, [open]);
 
@@ -81,6 +85,32 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
       setErr(e?.message || "Extraction failed.");
     } finally {
       setExtracting(false);
+    }
+  }
+
+  async function chooseSourceFile() {
+    setReadingFile(true);
+    setErr(null);
+    try {
+      const filePath = await api.settings.pickFile([
+        {
+          name: "Notes and documents",
+          extensions: ["txt", "md", "csv", "json", "pdf", "png", "jpg", "jpeg", "webp"],
+        },
+      ]);
+      if (!filePath) return;
+      const result = await api.ollama.extractFromFile({ path: filePath });
+      if (!result?.ok) {
+        setErr(result?.error || "Apex could not read that file.");
+        return;
+      }
+      setText(result.text || "");
+      setSourceName(filePath.split(/[\\/]/).pop() || "Imported source");
+      setTimeout(() => textRef.current?.focus(), 0);
+    } catch (error) {
+      setErr(error?.message || "Apex could not read that file.");
+    } finally {
+      setReadingFile(false);
     }
   }
 
@@ -127,17 +157,23 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose?.()}
     >
-      <div className="modal brain-dump-modal" style={{ maxWidth: 820 }}>
+      <div
+        className="modal brain-dump-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="brain-dump-title"
+        style={{ maxWidth: 820 }}
+      >
         <div className="row between" style={{ alignItems: "flex-start" }}>
           <div>
-            <h3 style={{ margin: 0 }}>Brain dump → tasks</h3>
+            <h3 id="brain-dump-title" style={{ margin: 0 }}>AI inbox → tasks</h3>
             <small className="muted">
               {phase === "paste"
-                ? "Paste anything - chat transcript, plan email, reading list. Apex extracts structured tasks you can review."
+                ? "Paste or choose a source. Apex proposes tasks, and you decide what gets added."
                 : `Extracted ${tasks.length} task${tasks.length === 1 ? "" : "s"}. Uncheck any noise, edit fields inline, then add the keepers.`}
             </small>
           </div>
-          <button className="ghost" onClick={onClose}>✕</button>
+          <button className="ghost" onClick={onClose} aria-label="Close brain dump">✕</button>
         </div>
 
         {phase === "paste" && (
@@ -168,12 +204,27 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
               </label>
             )}
             <div className="form-row">
-              <label>
-                Paste source
-                <small className="muted" style={{ marginLeft: 6 }}>
-                  ({text.length.toLocaleString()} / 18,000 chars)
+              <div className="brain-dump-source-head">
+                <label>
+                  Source
+                  <small className="muted" style={{ marginLeft: 6 }}>
+                    ({text.length.toLocaleString()} / 18,000 chars)
+                  </small>
+                </label>
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={chooseSourceFile}
+                  disabled={readingFile}
+                >
+                  {readingFile ? "Reading..." : "Choose file"}
+                </button>
+              </div>
+              {sourceName && (
+                <small className="brain-dump-source-name">
+                  Loaded {sourceName}. Review the text before asking AI.
                 </small>
-              </label>
+              )}
               <textarea
                 ref={textRef}
                 rows={16}
@@ -199,7 +250,7 @@ export default function BrainDumpModal({ open, onClose, onCreated }) {
                 onClick={extract}
                 disabled={extracting || !text.trim()}
               >
-                {extracting ? "Extracting…" : "✨ Extract tasks"}
+                {extracting ? "Inferring…" : "Infer task preview"}
               </button>
             </div>
           </>

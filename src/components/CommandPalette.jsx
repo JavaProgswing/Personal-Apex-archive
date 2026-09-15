@@ -9,7 +9,7 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const [tasks, setTasks] = useState([]);
-  const [currentTheme, setCurrentTheme] = useState("apex-focus");
+  const [currentTheme, setCurrentTheme] = useState("dark");
   const [activeTimer, setActiveTimer] = useState(null);
   const inputRef = useRef(null);
 
@@ -44,17 +44,17 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
       a.push({ kind: "Timer", icon: "▶", label: "Start 25-min focus timer",
         keywords: "timer pomodoro 25 focus", run: async () => {
           await api.timer.start({ kind: "task", title: "Focus", planned_minutes: 25 });
-          go("dashboard");
+          go("today");
         } });
       a.push({ kind: "Timer", icon: "▶", label: "Start 45-min deep work timer",
         keywords: "timer deep work 45 focus", run: async () => {
           await api.timer.start({ kind: "deep", title: "Deep work", planned_minutes: 45 });
-          go("dashboard");
+          go("today");
         } });
       a.push({ kind: "Timer", icon: "▶", label: "Start 60-min study timer",
         keywords: "timer study 60", run: async () => {
           await api.timer.start({ kind: "study", title: "Study", planned_minutes: 60 });
-          go("dashboard");
+          go("today");
         } });
     } else {
       a.push({ kind: "Timer", icon: "■", label: "Stop active timer",
@@ -69,7 +69,7 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
 
     // - Quick capture -
     a.push({ kind: "Capture", icon: "✎", label: "Brain dump",
-      keywords: "brain dump capture jot note", run: () => go("brain") });
+      keywords: "brain dump capture jot note", run: () => go("plan") });
     a.push({ kind: "Capture", icon: "+", label: "New task...",
       keywords: "new task add create", run: () => {
         // Stay open and switch input prompt to "task: ..." mode.
@@ -79,9 +79,9 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
 
     // - AI / planning -
     a.push({ kind: "AI", icon: "✱", label: "Plan my day (Apex AI)",
-      keywords: "plan day morning brief ai apex", run: () => go("apex") });
+      keywords: "plan day morning brief ai apex", run: () => go("today") });
     a.push({ kind: "AI", icon: "✱", label: "Evening review",
-      keywords: "evening review reflection day", run: () => go("apex") });
+      keywords: "evening review reflection day", run: () => go("journal") });
 
     // - Sync -
     if (api.srm?.syncNow) {
@@ -113,10 +113,9 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
         close();
       } });
 
-    // - Themes - quick switcher. Same curated 6 as the Appearance picker.
+    // - Theme - dark/light quick switcher, same pair as the Appearance picker.
     const themes = [
-      ["apex-focus", "Apex"], ["slate", "Slate"], ["sand", "Sand"],
-      ["moss", "Moss"], ["obsidian", "Obsidian"], ["default-light", "Daylight"],
+      ["dark", "Dark"], ["light", "Light"],
     ];
     for (const [key, label] of themes) {
       a.push({
@@ -133,10 +132,9 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
 
     // - Page jumps -
     const PAGES = [
-      ["dashboard", "Dashboard"], ["tasks", "Tasks"], ["schedule", "Schedule"],
-      ["habits", "Habits"], ["cp", "Competitive programming"], ["activity", "Activity"],
-      ["apex", "Apex AI"], ["brain", "Brain"], ["wellbeing", "Wellbeing"],
-      ["settings", "Settings"],
+      ["today", "Today"], ["plan", "Plan"], ["journal", "Journal"],
+      ["insights", "Insights"], ["network", "Network"],
+      ["practice", "Practice"], ["music", "Music"], ["settings", "Settings"],
     ];
     for (const [key, label] of PAGES) {
       a.push({
@@ -152,7 +150,7 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
         kind: "Task", icon: "✓", label: t.title,
         keywords: `task ${t.title} ${t.category || ""} ${t.course_code || ""}`,
         sub: `P${t.priority} · ${t.category || "-"}`,
-        run: () => go("tasks"),
+        run: () => go("plan"),
       });
     }
 
@@ -239,16 +237,28 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && close()}
     >
-      <div className="modal cmd-palette" style={{ width: 680, padding: 0 }}>
+      <div
+        className="modal cmd-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick actions"
+        style={{ width: 680, padding: 0 }}
+      >
         <div className="cmd-input-wrap">
           <span className="cmd-prefix" aria-hidden>⌘</span>
           <input
             ref={inputRef}
+            aria-label="Search commands and actions"
             placeholder="Type a command, or task: ... to capture"
             value={q}
             onChange={(e) => { setQ(e.target.value); setIdx(0); }}
             onKeyDown={onKey}
             autoFocus
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="cmd-results"
+            aria-autocomplete="list"
+            aria-activedescendant={filtered.length ? "cmd-option-" + idx : undefined}
           />
           {q && (
             <button
@@ -256,12 +266,13 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
               className="cmd-clear"
               onClick={() => { setQ(""); inputRef.current?.focus(); }}
               title="Clear"
+              aria-label="Clear search"
             >
               ✕
             </button>
           )}
         </div>
-        <div className="cmd-results">
+        <div id="cmd-results" className="cmd-results" role="listbox" aria-label="Available actions">
           {filtered.length === 0 && (
             <div className="muted" style={{ padding: 16, textAlign: "center" }}>
               No matching actions. Type "task: …" to capture a new task.
@@ -276,7 +287,10 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
                 return (
                   <div
                     key={i}
+                    id={"cmd-option-" + i}
                     className={"cmd-row" + (active ? " active" : "")}
+                    role="option"
+                    aria-selected={active}
                     onMouseEnter={() => setIdx(i)}
                     onClick={() => {
                       const r = a.run?.();
@@ -290,7 +304,7 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
                       {a.sub && <div className="cmd-sub muted">{a.sub}</div>}
                     </div>
                     {active && (
-                      <span className="cmd-enter">↵</span>
+                      <span className="cmd-enter" aria-hidden>↵</span>
                     )}
                   </div>
                 );

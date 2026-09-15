@@ -67,31 +67,52 @@ async function fetchLeetCode(handle) {
       recentAcSubmissionList(username: $username, limit: 10) {
         id title titleSlug timestamp
       }
+      recentSubmissionList(username: $username, limit: 20) {
+        title titleSlug timestamp statusDisplay
+      }
     }
   `;
   try {
-    const res = await safeFetch('https://leetcode.com/graphql', {
+    const res = await safeFetch('https://leetcode.com/graphql/', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Referer: `https://leetcode.com/${handle}/`,
+        Accept: 'application/json',
+        Origin: 'https://leetcode.com',
+        Referer: `https://leetcode.com/u/${handle}/`,
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
       },
-      body: JSON.stringify({ query, variables: { username: handle } }),
+      body: JSON.stringify({ operationName: 'userPublicProfile', query, variables: { username: handle } }),
     });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
     const data = await res.json();
     const m = data?.data?.matchedUser;
-    if (!m) return { ok: false, error: 'profile not found' };
+    if (!m) {
+      const detail = data?.errors?.map((e) => e.message).filter(Boolean).join('; ');
+      return { ok: false, error: detail || 'profile not found' };
+    }
     const ac = m.submitStats?.acSubmissionNum || [];
     const byDiff = Object.fromEntries(ac.map((r) => [r.difficulty.toLowerCase(), r.count]));
     const contest = data?.data?.userContestRanking ?? {};
-    const submissions = (data?.data?.recentAcSubmissionList ?? []).map((s) => ({
-      problem_id: s.titleSlug,
-      title: s.title,
-      verdict: 'AC',
-      submitted_at: new Date(parseInt(s.timestamp, 10) * 1000).toISOString(),
-      url: `https://leetcode.com/problems/${s.titleSlug}/`,
-    }));
+    const recentAccepted = data?.data?.recentAcSubmissionList ?? [];
+    const recentAttempts = data?.data?.recentSubmissionList ?? [];
+    const seen = new Set();
+    const submissions = [...recentAccepted, ...recentAttempts]
+      .filter((s) => {
+        const key = `${s.titleSlug}:${s.timestamp}:${s.statusDisplay || 'Accepted'}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((s) => ({
+        problem_id: s.titleSlug,
+        title: s.title,
+        verdict: s.statusDisplay || 'AC',
+        submitted_at: new Date(parseInt(s.timestamp, 10) * 1000).toISOString(),
+        url: `https://leetcode.com/problems/${s.titleSlug}/`,
+      }))
+      .sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at))
+      .slice(0, 20);
     return {
       ok: true,
       handle,
@@ -240,9 +261,11 @@ async function fetchSelf() {
     codechef: db.getSetting('cp.codechef') || '',
   };
   const out = {};
-  if (handles.leetcode)   out.leetcode   = await fetchLeetCode(handles.leetcode);
-  if (handles.codeforces) out.codeforces = await fetchCodeforces(handles.codeforces);
-  if (handles.codechef)   out.codechef   = await fetchCodeChef(handles.codechef);
+  await Promise.all([
+    handles.leetcode ? fetchLeetCode(handles.leetcode).then((r) => { out.leetcode = r; }) : null,
+    handles.codeforces ? fetchCodeforces(handles.codeforces).then((r) => { out.codeforces = r; }) : null,
+    handles.codechef ? fetchCodeChef(handles.codechef).then((r) => { out.codechef = r; }) : null,
+  ].filter(Boolean));
   db.setSetting('cp.self.cache', JSON.stringify({ ...out, cached_at: new Date().toISOString() }));
   return { ok: true, results: out };
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.yashasvi.apex.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.11.0"
+        versionCode = 16
+        versionName = "0.13.0"
     }
 
     compileOptions {
@@ -26,6 +26,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Background, battery-friendly periodic usage sync (no app open / no USB).

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Paint
@@ -34,7 +35,11 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_FROM_ALARM = "from_alarm"
         const val EXTRA_GAP_START = "gap_start"
         const val EXTRA_GAP_END = "gap_end"
+        const val EXTRA_OPEN_TAB = "open_tab"
         private const val FOCUS_POLL_MS = 12_000L // in-app focus banner refresh
     }
 
@@ -132,25 +138,34 @@ class MainActivity : ComponentActivity() {
     private lateinit var readinessBox: LinearLayout
     private lateinit var pairButton: Button
 
-    // ── palette ──────────────────────────────────────────────────────────────
-    private val bg = Color.parseColor("#0C0D0F")
-    private val panel = Color.parseColor("#14161B")
-    private val panel2 = Color.parseColor("#1C1F26")
-    private val border = Color.parseColor("#2A2E36")
-    private val border2 = Color.parseColor("#30343D")
-    private val textColor = Color.parseColor("#F1F3F5")
-    private val muted = Color.parseColor("#A6ADB6")
-    private val faint = Color.parseColor("#6A7079")
-    private val accent = Color.parseColor("#2EC7B4")
-    private val accentSoft = Color.argb(34, 46, 199, 180)
-    private val amber = Color.parseColor("#F5B84B")
-    private val green = Color.parseColor("#3DD68C")
-    private val red = Color.parseColor("#E5675C")
+    // ── palette — matches the desktop base theme (dark graphite + violet). ──
+    private val bg = Color.parseColor("#0F1115")
+    private val panel = Color.parseColor("#171A21")
+    private val panel2 = Color.parseColor("#1E222C")
+    // Borders sit close to the panel tones so they separate without drawing the
+    // eye — depth comes from elevation, not hard outlines.
+    private val border = Color.parseColor("#262B36")
+    private val border2 = Color.parseColor("#2A2F3A")
+    private val textColor = Color.parseColor("#F4F6FA")
+    private val muted = Color.parseColor("#A7ADBC")
+    private val faint = Color.parseColor("#6B7280")
+    private val accent = Color.parseColor("#7C5CFF")
+    private val accentSoft = Color.argb(34, 124, 92, 255)
+    // Single focus colour. The former amber/green/violet accents fold into the
+    // one accent so a screen has a single point of emphasis instead of a rainbow
+    // of dots and borders. Red is kept, but only for genuine problems.
+    private val amber = accent
+    private val green = accent
+    private val red = Color.parseColor("#FF5C7A")
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         result.contents?.let { handleScan(it) }
     }
 
+    // Generic sound picker used by the wake alarm and per-alarm custom sounds.
+    // The active callback receives the picked URI + human title.
+    private var onSoundPicked: ((Uri?, String) -> Unit)? = null
+    private var pendingSoundExisting: Uri? = null
     private val ringtoneLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
         val picked: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -159,11 +174,51 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
         }
-        val title = ringtoneTitle(picked)
-        store.wakeRingtoneUri = picked?.toString()
-        store.wakeRingtoneName = title
-        renderScheduleControls()
-        statusText.text = "Alarm sound set to $title."
+        val cb = onSoundPicked
+        onSoundPicked = null
+        cb?.invoke(picked, ringtoneTitle(picked))
+    }
+
+    // Reading a user-picked custom sound from MediaStore needs an audio-read
+    // grant, or the alarm service can't open it at ring time and falls back to
+    // the default tone. Open the picker whatever the user decides — system
+    // tones still work without it.
+    private val audioPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> launchSoundPicker() }
+
+    private val notificationPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            statusText.text = if (granted) "Notifications enabled. Alarms can show controls."
+                else "Notifications are off. Enable them in Settings for visible alarm controls."
+            renderReadiness()
+        }
+
+    // Ask for audio-read (once), then open the system ringtone picker. `existing`
+    // pre-selects the current sound; `onPicked` gets the result.
+    private fun pickSound(existing: Uri?, onPicked: (Uri?, String) -> Unit) {
+        onSoundPicked = onPicked
+        pendingSoundExisting = existing
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            audioPermLauncher.launch(perm)
+            return
+        }
+        launchSoundPicker()
+    }
+
+    private fun launchSoundPicker() {
+        val existing = pendingSoundExisting ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose alarm sound")
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
+        ringtoneLauncher.launch(intent)
     }
 
     private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -198,10 +253,24 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        requestNotificationPermission()
         buildUi()
         renderStoredState()
-        selectTab(if (store.token.isNullOrBlank()) "settings" else "today")
+        val startTab = intent?.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { navMeta.containsKey(it) }
+            ?: savedInstanceState?.getString("current_tab")
+            ?.takeIf { navMeta.containsKey(it) }
+            ?: if (store.token.isNullOrBlank()) "settings" else "today"
+        selectTab(startTab)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (ringOverlay != null) return
+                if (currentTab != "today" && !store.token.isNullOrBlank()) {
+                    selectTab("today")
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         pingHealth()
         refreshFromServer()
         renderLocalUsage()
@@ -209,7 +278,7 @@ class MainActivity : ComponentActivity() {
         // focus guard if the OS killed it — so it must run whenever EITHER
         // background sync OR the blocker is on (previously tied to autoSync
         // only, which left a blocker-on/sync-off user with no background poll).
-        if (!store.token.isNullOrBlank() && (store.autoSync || store.blockerEnabled)) {
+        if (!store.token.isNullOrBlank() && (store.autoSync || store.blockerEnabled || store.taskRemindersEnabled)) {
             WellbeingSyncWorker.enqueue(this)
         }
         // Opened from a gap-log notification → straight into the log dialog.
@@ -217,6 +286,12 @@ class MainActivity : ComponentActivity() {
         val gapEnd = intent?.getLongExtra(EXTRA_GAP_END, 0L) ?: 0L
         if (gapStart > 0 && gapEnd > gapStart) showGapLogDialog(gapStart, gapEnd)
         maybeShowRingingOverlay()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { navMeta.containsKey(it) }?.let { selectTab(it) }
     }
 
     // ── In-app alarm dismissal ───────────────────────────────────────────────
@@ -388,6 +463,11 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("current_tab", currentTab)
+        super.onSaveInstanceState(outState)
+    }
+
     // Live focus banner: while the app is on-screen, poll /focus every 12s so
     // toggling Zen / starting a timer on the desktop reflects on the phone
     // within seconds — no manual pull-to-refresh. (The persistent
@@ -417,6 +497,17 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(bg)
         }
 
+        // Android 15 draws apps edge-to-edge. Apply the real status/navigation
+        // insets so the header and bottom bar stay clear of cutouts and gestures.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
         root.addView(buildHeader().apply {
             setPadding(dp(16), dp(18), dp(16), dp(8))
         })
@@ -424,6 +515,7 @@ class MainActivity : ComponentActivity() {
         // Transient status chip — appears on activity, slides away after a few
         // seconds so "Synced — n open tasks" doesn't nag forever.
         statusText = label("", 12.5f, muted, false).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setPadding(dp(14), dp(7), dp(14), dp(7))
             background = rounded(panel2, dp(12), border2)
             layoutParams = LinearLayout.LayoutParams(
@@ -473,7 +565,7 @@ class MainActivity : ComponentActivity() {
                 background = dot(amber)
             }
             addView(statusDot)
-            addView(iconButton("⋮") { anchor -> showMenu(anchor) })
+            addView(iconButton("⋮", "More options") { anchor -> showMenu(anchor) })
         }
     }
 
@@ -481,7 +573,7 @@ class MainActivity : ComponentActivity() {
         val navBg = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(panel)
-            setPadding(dp(8), dp(8), dp(8), dp(10))
+            setPadding(dp(6), dp(6), dp(6), dp(8))
         }
         navMeta["today"] = "☀" to "Today"
         navMeta["tasks"] = "✓" to "Tasks"
@@ -495,7 +587,9 @@ class MainActivity : ComponentActivity() {
                 setTextColor(muted)
                 setLineSpacing(dp(1).toFloat(), 1f)
                 background = rippleRounded(Color.TRANSPARENT, dp(14), Color.TRANSPARENT)
-                layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f)
+                contentDescription = navMeta[key]?.second
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f)
                 setOnClickListener {
                     hapticTap(this)
                     selectTab(key)
@@ -508,25 +602,24 @@ class MainActivity : ComponentActivity() {
         return navBg
     }
 
-    // Icon-forward bottom bar: inactive tabs are glyph-only; the active tab
-    // reveals its label in an accent pill. Keeps the bar calm and removes the
-    // five always-on text labels.
+    // Every destination keeps its label visible. Glyph-only tabs looked clean,
+    // but made the four inactive destinations guesswork for new users.
     private fun renderNav() {
         val openCount = tasks.count { it.status != "done" && it.status != "archived" }
         navMeta.forEach { (key, meta) ->
             val btn = navButtons[key] ?: return@forEach
             val active = key == currentTab
             val badge = if (key == "tasks" && openCount > 0) (if (openCount > 9) "9+" else "$openCount") else null
-            btn.text = navContent(meta.first, meta.second, active, badge)
+            btn.text = navContent(meta.first, meta.second, badge)
             btn.setTextColor(if (active) accent else muted)
             btn.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            btn.isSelected = active
             btn.background = rippleRounded(if (active) accentSoft else Color.TRANSPARENT, dp(14), Color.TRANSPARENT)
         }
     }
 
-    // glyph (full size) + optional accent badge + label (only when active),
-    // label and badge rendered smaller via spans so the glyph stays dominant.
-    private fun navContent(glyph: String, title: String, active: Boolean, badge: String?): CharSequence {
+    // Glyph (full size) + optional task badge + a persistent smaller label.
+    private fun navContent(glyph: String, title: String, badge: String?): CharSequence {
         val sb = android.text.SpannableStringBuilder(glyph)
         if (badge != null) {
             val s = sb.length
@@ -534,11 +627,9 @@ class MainActivity : ComponentActivity() {
             sb.setSpan(android.text.style.RelativeSizeSpan(0.5f), s, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             sb.setSpan(android.text.style.ForegroundColorSpan(accent), s, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        if (active) {
-            val s = sb.length
-            sb.append("\n$title")
-            sb.setSpan(android.text.style.RelativeSizeSpan(0.6f), s, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+        val s = sb.length
+        sb.append("\n$title")
+        sb.setSpan(android.text.style.RelativeSizeSpan(0.58f), s, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return sb
     }
 
@@ -622,10 +713,10 @@ class MainActivity : ComponentActivity() {
     private fun buildTodayTab(): LinearLayout = tabColumn {
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val greeting = when {
-            hour < 5 -> "Late night ☽"
-            hour < 12 -> "Good morning ☀"
+            hour < 5 -> "Late night"
+            hour < 12 -> "Good morning"
             hour < 17 -> "Good afternoon"
-            else -> "Good evening ☽"
+            else -> "Good evening"
         }
         addView(todayHero(
             greeting,
@@ -689,13 +780,13 @@ class MainActivity : ComponentActivity() {
             }
             inputRow.addView(quickCaptureInput)
             inputRow.addView(View(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
-            inputRow.addView(iconButton("🎙") { launchVoiceTodo() })
+            inputRow.addView(iconButton("🎙", "Speak a todo") { launchVoiceTodo() })
             addView(inputRow)
             addView(space(12))
             // Two clearly-labelled destinations so note vs todo is never a guess.
             addView(buttonRow(
                 captureChoice("✎  Note", "Save to Notes", accent) { addQuickNote() },
-                captureChoice("✓  Todo", "Sync to Tasks", amber) { addQuickTodo() },
+                captureChoice("Todo", "Sync to Tasks", amber) { addQuickTodo() },
             ))
             addView(space(10))
             addView(buttonRow(
@@ -784,7 +875,7 @@ class MainActivity : ComponentActivity() {
             addView(col)
             // Tap the banner to stop (confirm dialog). No persistent red button —
             // just a quiet chevron so it reads as tappable, not as an alert.
-            addView(label("›", 22f, faint, false).apply { setPadding(dp(8), 0, dp(4), 0) })
+            addView(label(">", 20f, faint, false).apply { setPadding(dp(8), 0, dp(4), 0) })
         }
     }
 
@@ -1005,8 +1096,8 @@ class MainActivity : ComponentActivity() {
         scheduleBox.addView(space(10))
         val wakeLoud = store.wakeStyle == "alarm"
         scheduleBox.addView(scheduleRow(
-            title = "☀ Wake · ${routine?.wakeTime ?: "--:--"}",
-            detail = (if (wakeLoud) "♪ ${store.wakeRingtoneName}" else "Quiet notification") + " · tap to change time",
+            title = "Wake ${routine?.wakeTime ?: "--:--"}",
+            detail = (if (wakeLoud) "Sound: ${store.wakeRingtoneName}" else "Quiet notification") + " - tap to change time",
             enabled = store.wakeAlarmEnabled,
             color = amber,
             onTimeTap = { showTimePicker("wake") },
@@ -1017,20 +1108,60 @@ class MainActivity : ComponentActivity() {
                 RoutineAlarmScheduler.reconcile(this)
                 renderScheduleControls()
             },
-            actionText = if (wakeLoud) "♪ Sound" else null,
+            actionText = if (wakeLoud) "Sound" else null,
             onAction = if (wakeLoud) ({ pickWakeRingtone() }) else null,
-            styleText = if (wakeLoud) "⏰ Alarm" else "Quiet",
+            styleText = if (wakeLoud) "Alarm" else "Quiet",
             onStyleTap = {
                 store.wakeStyle = if (wakeLoud) "quiet" else "alarm"
                 renderScheduleControls()
                 statusText.text = "Wake is now a ${if (store.wakeStyle == "alarm") "loud alarm" else "quiet reminder"}."
             },
         ))
+        // Wake-alarm extras: gentle pre-alarm heads-up + snooze length. Only
+        // shown when the wake alarm is armed.
+        if (store.wakeAlarmEnabled) {
+            fun preLabel(m: Int) = when (m) {
+                0 -> "Early reminder: off"; 60 -> "Early reminder: 1h"; 120 -> "Early reminder: 2h"; else -> "Early reminder: ${m}m"
+            }
+            val preCycle = listOf(0, 15, 30, 60, 120)
+            val snoozeCycle = listOf(5, 10, 15, 20)
+            scheduleBox.addView(space(6))
+            val optRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            optRow.addView(quietButton(preLabel(store.wakePreReminderMinutes)) {
+                val i = preCycle.indexOf(store.wakePreReminderMinutes).coerceAtLeast(0)
+                val next = preCycle[(i + 1) % preCycle.size]
+                store.wakePreReminderMinutes = next
+                RoutineAlarmScheduler.reconcile(this)
+                renderScheduleControls()
+                statusText.text = if (next == 0) "Pre-alarm reminder off."
+                    else "Gentle reminder ${preLabel(next).substringAfter(": ")} before wake."
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                minHeight = dp(38)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            optRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
+            optRow.addView(quietButton("Snooze: ${store.snoozeMinutes}m") {
+                val i = snoozeCycle.indexOf(store.snoozeMinutes).coerceAtLeast(0)
+                val next = snoozeCycle[(i + 1) % snoozeCycle.size]
+                store.snoozeMinutes = next
+                renderScheduleControls()
+                statusText.text = "Snooze length set to ${next}m."
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                minHeight = dp(38)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            scheduleBox.addView(optRow)
+        }
         scheduleBox.addView(space(8))
         val sleepLoud = store.sleepStyle == "alarm"
         scheduleBox.addView(scheduleRow(
-            title = "☽ Sleep · ${routine?.sleepTime ?: "--:--"}",
-            detail = (if (sleepLoud) "♪ ${store.wakeRingtoneName}" else "Quiet notification") + " · tap to change time",
+            title = "Sleep ${routine?.sleepTime ?: "--:--"}",
+            detail = (if (sleepLoud) "Sound: ${store.wakeRingtoneName}" else "Quiet notification") + " - tap to change time",
             enabled = store.sleepReminderEnabled,
             color = accent,
             onTimeTap = { showTimePicker("sleep") },
@@ -1041,7 +1172,7 @@ class MainActivity : ComponentActivity() {
             },
             actionText = null,
             onAction = null,
-            styleText = if (sleepLoud) "⏰ Alarm" else "Quiet",
+            styleText = if (sleepLoud) "Alarm" else "Quiet",
             onStyleTap = {
                 store.sleepStyle = if (sleepLoud) "quiet" else "alarm"
                 renderScheduleControls()
@@ -1054,7 +1185,15 @@ class MainActivity : ComponentActivity() {
             scheduleBox.addView(customAlarmRow(a))
         }
         scheduleBox.addView(space(10))
-        scheduleBox.addView(quietButton("＋ Add alarm") { showAlarmEditor(null) }.fullWidth())
+        // Quiet-reminder style: fully silent, or silent-with-a-buzz so a quiet
+        // wake/sleep reminder is harder to miss without being a full alarm.
+        scheduleBox.addView(quietButton("Quiet reminders: ${if (store.quietVibrate) "buzz" else "silent"}") {
+            store.quietVibrate = !store.quietVibrate
+            renderScheduleControls()
+            statusText.text = "Quiet reminders ${if (store.quietVibrate) "buzz once" else "stay silent"}."
+        }.fullWidth())
+        scheduleBox.addView(space(8))
+        scheduleBox.addView(quietButton("Add alarm") { showAlarmEditor(null) }.fullWidth())
     }
 
     private fun alarmOverviewRow(routine: ApexRoutine?, customs: List<CustomAlarm>): LinearLayout {
@@ -1072,7 +1211,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun customAlarmRow(a: CustomAlarm): LinearLayout {
-        val violet = Color.parseColor("#B69CFF")
+        val violet = accent
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1130,6 +1269,7 @@ class MainActivity : ComponentActivity() {
         var hhmm = existing?.hhmm ?: "08:00"
         var hard = existing?.hard ?: false
         var once = existing?.once ?: false
+        var soundUri = existing?.soundUri
         val pickedDays = (existing?.days ?: emptyList()).toMutableSet()
 
         val pad = dp(20)
@@ -1152,6 +1292,19 @@ class MainActivity : ComponentActivity() {
             }, parts[0].toIntOrNull() ?: 8, parts.getOrNull(1)?.toIntOrNull() ?: 0, true).show()
         }
         root.addView(timeBtn.fullWidth())
+        root.addView(space(8))
+
+        // Per-alarm sound. Null falls back to the shared wake sound at ring time.
+        fun soundLabel() = "Sound: " +
+            (soundUri?.let { ringtoneTitle(runCatching { Uri.parse(it) }.getOrNull()) } ?: "Default alarm")
+        val soundBtn = quietButton(soundLabel()) {}
+        soundBtn.setOnClickListener {
+            pickSound(soundUri?.let { runCatching { Uri.parse(it) }.getOrNull() }) { uri, _ ->
+                soundUri = uri?.toString()
+                soundBtn.text = soundLabel()
+            }
+        }
+        root.addView(soundBtn.fullWidth())
         root.addView(space(12))
 
         root.addView(label("REPEAT - leave all off for every day", 10.5f, faint, true))
@@ -1215,6 +1368,7 @@ class MainActivity : ComponentActivity() {
                     hard = hard,
                     days = pickedDays.sorted(),
                     once = once,
+                    soundUri = soundUri,
                 )
                 store.upsertAlarm(alarm)
                 RoutineAlarmScheduler.scheduleCustom(this, alarm)
@@ -1293,7 +1447,9 @@ class MainActivity : ComponentActivity() {
             val hhmm = String.format("%02d:%02d", hour, minute)
             val next = if (kind == "wake") routine.copy(wakeTime = hhmm) else routine.copy(sleepTime = hhmm)
             if (store.token.isNullOrBlank()) {
-                // Unpaired: keep it local so alarms still work.
+                // Unpaired: keep it local so alarms still work. Mark the edit
+                // so a later server refresh pushes it up instead of stomping it.
+                store.routineLocalEditAt = java.time.Instant.now().toString()
                 currentRoutine = next
                 RoutineAlarmScheduler.scheduleConfigured(this, next)
                 renderScheduleControls()
@@ -1302,6 +1458,7 @@ class MainActivity : ComponentActivity() {
             }
             runTask("Saving ${if (kind == "wake") "wake" else "sleep"} time...") {
                 val saved = client().saveRoutineTimes(next)
+                store.routineLocalEditAt = null
                 currentRoutine = saved
                 RoutineAlarmScheduler.scheduleConfigured(this, saved)
                 renderScheduleControls()
@@ -1409,14 +1566,12 @@ class MainActivity : ComponentActivity() {
 
     private fun pickWakeRingtone() {
         val existing = store.wakeRingtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
-            .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-            .putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose Apex wake alarm")
-            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-            .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
-        ringtoneLauncher.launch(intent)
+        pickSound(existing) { uri, title ->
+            store.wakeRingtoneUri = uri?.toString()
+            store.wakeRingtoneName = title
+            renderScheduleControls()
+            statusText.text = "Alarm sound set to $title."
+        }
     }
 
     private fun launchVoiceTodo() {
@@ -1697,6 +1852,7 @@ class MainActivity : ComponentActivity() {
                     ))
                     taskAddInput.setText("")
                     tasks = listOf(created) + tasks
+                    TaskReminderScheduler.reconcile(this, tasks)
                     renderTasks()
                     statusText.text = "P$priority $category task added."
                 }
@@ -1815,7 +1971,11 @@ class MainActivity : ComponentActivity() {
                 text = if (isDone) "✓" else "○"
                 setTextColor(if (isDone) green else if (isOverdue) red else muted)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setPadding(0, 0, dp(12), 0)
+                gravity = Gravity.CENTER
+                minWidth = dp(48)
+                minHeight = dp(48)
+                contentDescription = if (isDone) "Completed" else "Mark ${t.title} done"
+                if (!isDone) setOnClickListener { completeTask(t, this) }
             }
             addView(tick)
 
@@ -1844,7 +2004,8 @@ class MainActivity : ComponentActivity() {
             addView(col)
 
             if (!isDone) {
-                setOnClickListener { completeTask(t, tick) }
+                addView(iconButton("⋯", "Task actions") { showTaskMenu(t, it) })
+                setOnClickListener { showTaskMenu(t, it) }
                 setOnLongClickListener { showTaskMenu(t, it); true }
             } else {
                 addView(View(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
@@ -1893,6 +2054,7 @@ class MainActivity : ComponentActivity() {
         runTask("Deleting todo...") {
             client().deleteTask(t.id)
             tasks = tasks.filter { it.id != t.id }
+            TaskReminderScheduler.reconcile(this, tasks)
             renderTasks()
             statusText.text = "Todo deleted."
         }
@@ -1903,6 +2065,7 @@ class MainActivity : ComponentActivity() {
         runTask("Updating...") {
             client().saveTask(updated)
             tasks = tasks.map { if (it.id == updated.id) updated else it }
+            TaskReminderScheduler.reconcile(this, tasks)
             renderTasks()
             statusText.text = "${updated.title.take(36)} - $doneMsg"
         }
@@ -1915,6 +2078,7 @@ class MainActivity : ComponentActivity() {
         runTask("Completing...") {
             client().saveTask(t.copy(status = "done"))
             tasks = tasks.map { if (it.id == t.id) it.copy(status = "done") else it }
+            TaskReminderScheduler.reconcile(this, tasks)
             renderTasks()
             statusText.text = "${t.title.take(40)} marked done."
         }
@@ -1942,6 +2106,7 @@ class MainActivity : ComponentActivity() {
         runTask("Adding todo...") {
             val created = client().saveTask(ApexTask(id = null, title = title.take(220), status = "open", dueAt = dueAt, source = "mobile"))
             tasks = listOf(created) + tasks
+            TaskReminderScheduler.reconcile(this, tasks)
             renderTasks()
             statusText.text = "$doneMsg."
         }
@@ -1978,6 +2143,7 @@ class MainActivity : ComponentActivity() {
             val done = task.copy(status = "done")
             client().saveTask(done)
             tasks = tasks.map { if (it.id == task.id) done else it }
+            TaskReminderScheduler.reconcile(this, tasks)
             reminders = client().dueReminders()
             renderTasks()
             renderReminders()
@@ -2016,7 +2182,7 @@ class MainActivity : ComponentActivity() {
             head.addView(sectionTitle("Laptop recall").apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
-            head.addView(iconButton("⟳") { loadRecall() })
+            head.addView(iconButton("⟳", "Refresh recaps") { loadRecall() })
             addView(head)
             recallLiveText = label("", 12.5f, accent, true).apply { visibility = View.GONE }
             addView(recallLiveText)
@@ -2286,14 +2452,13 @@ class MainActivity : ComponentActivity() {
             manualBody.addView(field("6 digit code", codeInput))
             pairButton = actionButton("Pair with code") { pairDevice() }.fullWidth()
             manualBody.addView(pairButton)
+            manualBody.addView(space(8))
+            manualBody.addView(quietButton("Check connection") { pingHealth(verbose = true) }.fullWidth())
+            manualBody.addView(space(8))
+            manualBody.addView(quietButton("Unpair this device") { forgetDevice() }.fullWidth())
             addView(manualBody)
-            addView(space(8))
-            addView(quietButton("Check connection") { pingHealth(verbose = true) }.fullWidth())
-            addView(space(8))
-            addView(quietButton("Unpair this device") { forgetDevice() }.fullWidth())
         })
-        addView(card {
-            addView(sectionTitle("Web app"))
+        addView(collapsibleCard("Web access", "Use Apex in a browser", false) {
             addView(label(
                 "Apex in any browser - tasks, notes, phone screen time and live Zen status, " +
                     "served straight from the sync API.",
@@ -2323,7 +2488,41 @@ class MainActivity : ComponentActivity() {
             addView(usageAccessText)
         })
         addView(card {
-            addView(sectionTitle("Paired devices"))
+            addView(sectionTitle("Task reminders"))
+            addView(label(
+                "Quiet deadline alerts, separate from wake and hard alarms. Tap an alert to open Tasks or snooze it for 10 minutes.",
+                12.5f, muted, false,
+            ))
+            addView(space(8))
+            addView(toggleRow(
+                "Remind me about deadlines",
+                "Works after Apex is closed and is restored after reboot.",
+                store.taskRemindersEnabled,
+            ) { on ->
+                store.taskRemindersEnabled = on
+                if (on) {
+                    TaskReminderScheduler.reconcile(this@MainActivity, tasks)
+                    if (!store.token.isNullOrBlank()) WellbeingSyncWorker.enqueue(this@MainActivity)
+                } else TaskReminderScheduler.cancelAll(this@MainActivity)
+                statusText.text = if (on) "Task reminders on." else "Task reminders off. Scheduled alerts cleared."
+            })
+            addView(space(8))
+            lateinit var leadText: TextView
+            val choices = listOf(0, 10, 30, 60)
+            fun leadLabel(value: Int) = if (value == 0) "At deadline" else "$value minutes before"
+            leadText = label(leadLabel(store.taskReminderLeadMinutes), 12.5f, accent, true)
+            addView(leadText)
+            addView(space(8))
+            addView(quietButton("Change reminder time") {
+                val currentIndex = choices.indexOf(store.taskReminderLeadMinutes).takeIf { it >= 0 } ?: 1
+                val next = choices[(currentIndex + 1) % choices.size]
+                store.taskReminderLeadMinutes = next
+                leadText.text = leadLabel(next)
+                TaskReminderScheduler.reconcile(this@MainActivity, tasks)
+                statusText.text = "Task reminders: ${leadLabel(next).lowercase()}."
+            }.fullWidth())
+        })
+        addView(collapsibleCard("Connected devices", "Manage phones and desktops", false) {
             deviceCountText = label("Loading linked devices...", 12.5f, muted, false)
             addView(deviceCountText)
             addView(label(
@@ -2390,8 +2589,7 @@ class MainActivity : ComponentActivity() {
                     android.net.Uri.parse("package:$packageName")))
             }.fullWidth())
         })
-        addView(card {
-            addView(sectionTitle("System"))
+        addView(collapsibleCard("System & permissions", "Battery, notifications and alarm PIN", false) {
             val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             val exempt = pm.isIgnoringBatteryOptimizations(packageName)
             addView(label(
@@ -2424,8 +2622,7 @@ class MainActivity : ComponentActivity() {
                 if (store.alarmPinHash == null) "Set alarm PIN (for hard alarms)" else "Change alarm PIN",
             ) { showSetPinDialog() }.fullWidth())
         })
-        addView(card {
-            addView(sectionTitle("About"))
+        addView(collapsibleCard("About", "Version and sync details", false) {
             addView(label(
                 "Apex Mobile pairs with your Apex desktop through the sync API. " +
                 "Tasks, routine nudges, focus blocks, and phone usage flow both ways every sync cycle.",
@@ -2455,6 +2652,7 @@ class MainActivity : ComponentActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
             val col = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -2836,15 +3034,30 @@ class MainActivity : ComponentActivity() {
         if (store.token.isNullOrBlank()) { return }
         runTask("Refreshing...") {
             val api = client()
-            val routine = api.todayRoutine()
+            var routine = api.todayRoutine()
+            // A wake/sleep time edited on this phone while offline/unpaired must
+            // win over an older server copy — push it up rather than letting the
+            // refresh reschedule the alarm from the server's stale time.
+            val localEdit = store.routineLocalEditAt
+            if (!localEdit.isNullOrBlank() && localEdit > (routine.editedAt ?: "")) {
+                val local = routine.copy(
+                    wakeTime = store.lastWakeTime ?: routine.wakeTime,
+                    sleepTime = store.lastSleepTime ?: routine.sleepTime,
+                )
+                runCatching { api.saveRoutineTimes(local) }
+                    .onSuccess { saved -> routine = saved; store.routineLocalEditAt = null }
+                    .onFailure { routine = local } // keep local until the push lands
+            }
             currentRoutine = routine
             tasks = api.tasks()
+            TaskReminderScheduler.reconcile(this, tasks)
             notes = api.notes()
             reminders = api.dueReminders()
 
             val routineLine = buildString {
                 append("Morning ${routine.wakeTime ?: "--"}   -   Night ${routine.sleepTime ?: "--"}")
                 routine.objective?.takeIf { it.isNotBlank() }?.let { append("\nMain goal: $it") }
+                routine.weekWorkLine?.let { append("\n$it") }
             }
             store.lastRoutineSummary = routineLine
             if (::routineText.isInitialized) routineText.text = routineLine
@@ -2944,6 +3157,9 @@ class MainActivity : ComponentActivity() {
             "Usage Access",
             if (usage) "Can read app foreground time" else "Needs Android permission",
             if (usage) green else amber,
+            onTap = if (usage) null else ({
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }),
         ))
         readinessBox.addView(space(8))
         readinessBox.addView(readinessRow(
@@ -2974,8 +3190,14 @@ class MainActivity : ComponentActivity() {
             if (notifOk && fsiOk) green else red,
         ) {
             if (!notifOk) {
-                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestNotificationPermission()
+                } else {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
             } else if (!fsiOk && Build.VERSION.SDK_INT >= 34) {
                 startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                     Uri.parse("package:$packageName")))
@@ -3002,9 +3224,12 @@ class MainActivity : ComponentActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
             setPadding(dp(10), dp(9), dp(10), dp(9))
             background = if (onTap != null) rippleRounded(panel2, dp(10), border2) else rounded(panel2, dp(10), border2)
             if (onTap != null) {
+                isFocusable = true
+                contentDescription = "$title. $detail. Double tap to open."
                 pressable(0.98f)
                 setOnClickListener {
                     hapticTap(this)
@@ -3204,7 +3429,7 @@ class MainActivity : ComponentActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             background = rippleRounded(color, dp(10), Color.TRANSPARENT)
             setPadding(dp(14), 0, dp(14), 0)
-            minHeight = dp(42)
+            minHeight = dp(48)
             stateListAnimator = null
             pressable()
             setOnClickListener {
@@ -3214,14 +3439,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun iconButton(glyph: String, onClick: (View) -> Unit): TextView {
+    private fun iconButton(glyph: String, description: String, onClick: (View) -> Unit): TextView {
         return TextView(this).apply {
             text = glyph
+            contentDescription = description
+            isFocusable = true
             setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             gravity = Gravity.CENTER
             background = rippleRounded(panel2, dp(10), border2)
-            val size = dp(40)
+            val size = dp(48)
             layoutParams = LinearLayout.LayoutParams(size, size)
             pressable(0.86f)
             setOnClickListener {
@@ -3237,6 +3464,7 @@ class MainActivity : ComponentActivity() {
             setHintTextColor(faint)
             setTextColor(textColor)
             setSingleLine(true)
+            minHeight = dp(48)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             background = rounded(panel2, dp(10), border2)
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -3324,7 +3552,42 @@ class MainActivity : ComponentActivity() {
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7301)
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    private fun collapsibleCard(
+        title: String,
+        summary: String,
+        initiallyOpen: Boolean = false,
+        content: LinearLayout.() -> Unit,
+    ): LinearLayout = card {
+        val body = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (initiallyOpen) View.VISIBLE else View.GONE
+            content()
+        }
+        val arrow = label(if (initiallyOpen) "−" else "+", 22f, accent, false)
+        val head = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            val copy = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(label(title, 15f, textColor, true))
+                addView(label(summary, 11.5f, faint, false))
+            }
+            addView(copy)
+            addView(arrow)
+            setOnClickListener {
+                val open = body.visibility != View.VISIBLE
+                body.visibility = if (open) View.VISIBLE else View.GONE
+                arrow.text = if (open) "−" else "+"
+                hapticTap(this)
+            }
+        }
+        addView(head)
+        addView(body)
     }
 }

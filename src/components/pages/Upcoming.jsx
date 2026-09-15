@@ -30,7 +30,7 @@ function nowMin() {
   return d.getHours() * 60 + d.getMinutes();
 }
 
-export default function Upcoming({ go }) {
+export default function Upcoming({ go, embedded = false }) {
   const [days, setDays] = useState([]);
   const [manualTasks, setManualTasks] = useState([]);
   const [quickTitle, setQuickTitle] = useState("");
@@ -121,13 +121,15 @@ export default function Upcoming({ go }) {
   return (
     <>
       <section className="upcoming-hero">
-        <div className="upcoming-hero-copy">
-          <h1 className="page-title">Upcoming</h1>
-          <p className="muted">
-            Classes and academic deadlines in one chronological lane, with
-            today/next/current state called out.
-          </p>
-        </div>
+        {!embedded && (
+          <div className="upcoming-hero-copy">
+            <h1 className="page-title">Upcoming</h1>
+            <p className="muted">
+              Classes and academic deadlines in one chronological lane, with
+              today/next/current state called out.
+            </p>
+          </div>
+        )}
         <div className="upcoming-hero-actions">
           <button
             className="ghost"

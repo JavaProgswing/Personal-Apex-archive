@@ -47,7 +47,7 @@ const BREAK_PRESETS = [
   { icon: "🛋️", title: "Just rest",       desc: "Sit, stare, do nothing.", minutes: 10 },
 ];
 
-export default function LiveTimer({ tasks = [], onChanged }) {
+export default function LiveTimer({ tasks = [], onChanged, onZen }) {
   const [active, setActive] = useState(null);
   const [now, setNow] = useState(Date.now());
   const [showStart, setShowStart] = useState(false);
@@ -284,19 +284,30 @@ export default function LiveTimer({ tasks = [], onChanged }) {
             onStop={stopLeisureSegment}
           />
         ) : (
-          <div className="live-timer idle-slim">
-            <span className="muted">Ready to focus?</span>
-            <div className="row" style={{ gap: 6 }}>
+          <div className="live-timer idle-slim focus-launcher">
+            <div className="focus-launcher-copy">
+              <span>Focus</span>
+              <strong>What are you doing now?</strong>
+            </div>
+            <div className="focus-launcher-actions">
               <button
                 type="button"
-                className="ghost small"
+                className="ghost small focus-launcher-leisure"
                 onClick={() => startLeisureSegment("On a break")}
                 title="Log a break - extend, resume, or stop when you're back"
               >
-                Start leisure
+                Leisure
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                onClick={onZen}
+                title="Choose apps to allow or block during a focused session"
+              >
+                Distraction shield
               </button>
               <button className="primary small" onClick={() => setShowStart(true)}>
-                Start a timer
+                Start timer
               </button>
             </div>
           </div>
@@ -363,6 +374,15 @@ export default function LiveTimer({ tasks = [], onChanged }) {
           <small className="muted live-timer-autostop">Ready to log, extend, or stop.</small>
         )}
         <div className="live-timer-actions">
+          {!zen && onZen && !isOver && (
+            <button
+              className="ghost xsmall"
+              onClick={onZen}
+              title="Protect this timer from distracting apps"
+            >
+              Add shield
+            </button>
+          )}
           {isOver ? (
             // Past zero the common move is "keep going" — make it the loud one.
             <button
@@ -508,10 +528,16 @@ function StartTimerModal({ tasks, onClose, onStarted }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal" style={{ maxWidth: 520 }}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="start-timer-title"
+        style={{ maxWidth: 520 }}
+      >
         <div className="row between" style={{ alignItems: "center" }}>
-          <h3 style={{ margin: 0 }}>Start a timer</h3>
-          <button className="ghost" onClick={onClose}>
+          <h3 id="start-timer-title" style={{ margin: 0 }}>Start a timer</h3>
+          <button className="ghost" onClick={onClose} aria-label="Close timer setup">
             ✕
           </button>
         </div>

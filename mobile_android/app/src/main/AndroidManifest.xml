@@ -18,6 +18,13 @@
          it the OS silently widens alarms to a 1-hour window. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Read a user-picked custom alarm sound from MediaStore. Without this the
+         alarm service can't open the URI at ring time and silently falls back
+         to the default alarm tone. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- QR pairing scanner -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -48,6 +55,10 @@
 
         <receiver
             android:name=".RoutineAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".TaskReminderReceiver"
             android:exported="false" />
 
         <receiver

@@ -22,6 +22,14 @@ class ApexStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_SYNC, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_SYNC, value).apply()
 
+    var taskRemindersEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TASK_REMINDERS, true)
+        set(value) = prefs.edit().putBoolean(KEY_TASK_REMINDERS, value).apply()
+
+    var taskReminderLeadMinutes: Int
+        get() = prefs.getInt(KEY_TASK_REMINDER_LEAD, 30)
+        set(value) = prefs.edit().putInt(KEY_TASK_REMINDER_LEAD, value.coerceIn(0, 1440)).apply()
+
     // ── sharing controls ────────────────────────────────────────────────
     // Usage sharing is the app's whole point, so it defaults ON; the user
     // can still turn it off and nothing leaves the phone.
@@ -94,6 +102,7 @@ class ApexStore(context: Context) {
                     days = (0 until (o.optJSONArray("days")?.length() ?: 0))
                         .mapNotNull { j -> o.optJSONArray("days")?.optInt(j) },
                     once = o.optBoolean("once", false),
+                    soundUri = o.optString("soundUri").ifBlank { null },
                 )
             }
         }.getOrDefault(emptyList())
@@ -103,6 +112,7 @@ class ApexStore(context: Context) {
                 arr.put(org.json.JSONObject().apply {
                     put("id", a.id); put("label", a.label); put("hhmm", a.hhmm)
                     put("enabled", a.enabled); put("hard", a.hard); put("once", a.once)
+                    put("soundUri", a.soundUri ?: "")
                     put("days", org.json.JSONArray(a.days))
                 })
             }
@@ -141,6 +151,38 @@ class ApexStore(context: Context) {
     var sleepStyle: String
         get() = prefs.getString(KEY_SLEEP_STYLE, "quiet") ?: "quiet"
         set(value) = prefs.edit().putString(KEY_SLEEP_STYLE, if (value == "alarm") "alarm" else "quiet").apply()
+
+    // How long the Snooze button (and the notification's snooze action) delays a
+    // ringing alarm. Clamped to a sane range; default 10.
+    var snoozeMinutes: Int
+        get() = prefs.getInt("snooze_minutes", 10)
+        set(value) = prefs.edit().putInt("snooze_minutes", value.coerceIn(1, 60)).apply()
+
+    // Minutes before the wake alarm to fire a quiet "wake alarm soon" heads-up
+    // with a Skip-today action. 0 = off.
+    var wakePreReminderMinutes: Int
+        get() = prefs.getInt("wake_pre_reminder_minutes", 0)
+        set(value) = prefs.edit().putInt("wake_pre_reminder_minutes", value.coerceIn(0, 240)).apply()
+
+    // ISO date (yyyy-MM-dd) for which the wake alarm should be skipped once —
+    // set from the pre-alarm reminder's "Skip today" action, cleared on fire.
+    var wakeSkipDate: String?
+        get() = prefs.getString("wake_skip_date", null)
+        set(value) = prefs.edit().putString("wake_skip_date", value).apply()
+
+    // ISO instant of the last wake/sleep edit made on THIS phone that hasn't
+    // reached the server yet (offline / unpaired edit). While set, a server
+    // refresh must not reschedule the alarm from the server's older copy —
+    // the pending local edit is pushed up instead, then this clears.
+    var routineLocalEditAt: String?
+        get() = prefs.getString("routine_local_edit_at", null)
+        set(value) = prefs.edit().putString("routine_local_edit_at", value).apply()
+
+    // Quiet reminders (wake/sleep in "quiet" style): buzz once instead of being
+    // fully silent, so they're harder to miss without becoming a loud alarm.
+    var quietVibrate: Boolean
+        get() = prefs.getBoolean("quiet_vibrate", false)
+        set(value) = prefs.edit().putBoolean("quiet_vibrate", value).apply()
 
     // Apps the user hid from screen time (long-press a usage bar). Hidden
     // apps are excluded from both the local dashboard and uploads.
@@ -211,6 +253,8 @@ class ApexStore(context: Context) {
         private const val KEY_TOKEN = "device_token"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_AUTO_SYNC = "auto_sync"
+        private const val KEY_TASK_REMINDERS = "task_reminders"
+        private const val KEY_TASK_REMINDER_LEAD = "task_reminder_lead"
         private const val KEY_SHARE_USAGE = "share_usage"
         private const val KEY_SHARE_APP_NAMES = "share_app_names"
         private const val KEY_BLOCKER = "blocker_enabled"
@@ -243,4 +287,6 @@ data class CustomAlarm(
     val hard: Boolean = false,
     val days: List<Int> = emptyList(),
     val once: Boolean = false,
+    // Optional per-alarm sound URI. Null → falls back to the shared wake sound.
+    val soundUri: String? = null,
 )

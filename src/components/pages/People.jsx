@@ -425,10 +425,10 @@ export default function People() {
     <>
       <section className="people-hero">
         <div className="people-hero-copy">
-          <h1 className="page-title">People</h1>
+          <h1 className="page-title">Network</h1>
           <p className="muted">
-            Track classmates, builders, GitHub repos, CP handles, and recent
-            activity without turning the page into a spreadsheet.
+            Follow classmates, builders, recent GitHub work, and competitive
+            programming progress in one useful place.
           </p>
         </div>
         <div className="people-hero-actions">
@@ -1583,7 +1583,7 @@ function PersonModal({
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal wide person-modal" style={{ width: 900 }}>
+      <div className="modal wide person-modal" role="dialog" aria-modal="true" aria-label={"Person details for " + person.name} style={{ width: 900 }}>
         {/* Header: identity + actions in one row */}
         <div className="person-modal-head">
           <div className="person-modal-ident">
@@ -2455,7 +2455,7 @@ function MergeDuplicatesModal({ onClose, onMerged }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal wide merge-modal">
+      <div className="modal wide merge-modal" role="dialog" aria-modal="true" aria-label="Merge and clean people">
         <div className="row between" style={{ marginBottom: 8 }}>
           <div>
             <h3 style={{ margin: 0 }}>Merge & clean people</h3>
@@ -2759,7 +2759,7 @@ function AddPersonModal({ onClose, onSaved }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Add person">
         <h3>Add person</h3>
         <div className="form-row">
           <label>Name</label>
@@ -2965,7 +2965,7 @@ function ImportByLinkModal({ onClose, onImported }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal wide" style={{ width: 820 }}>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Import people from links" style={{ width: 820 }}>
         <div className="row between">
           <h3 style={{ margin: 0 }}>Import people from links</h3>
           <button className="ghost" onClick={onClose}>
@@ -3294,7 +3294,7 @@ function LeaderboardModal({ onClose }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal wide" style={{ width: 820 }}>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Competitive programming leaderboard" style={{ width: 820 }}>
         <div className="row between">
           <h3 style={{ margin: 0 }}>Leaderboard · LC / CF / CC</h3>
           <button className="ghost" onClick={onClose}>
@@ -3591,7 +3591,7 @@ function RepoDetailModal({ repo, person, onClose }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal wide" style={{ width: 900 }}>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label={"Repository details for " + repo.name} style={{ width: 900 }}>
         <div className="row between">
           <div>
             <h3 style={{ margin: 0 }}>{repo.name}</h3>
@@ -5029,6 +5029,9 @@ function BulkDeleteModal({ people, onClose, onDeleted }) {
     >
       <div
         className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Bulk delete people"
         style={{
           width: 640,
           display: "flex",

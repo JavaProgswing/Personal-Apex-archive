@@ -25,7 +25,8 @@ class BootReceiver : BroadcastReceiver() {
                 linkedTaskId = null,
             ),
         )
-        if (!store.token.isNullOrBlank() && store.autoSync) {
+        TaskReminderScheduler.rearmCached(context)
+        if (!store.token.isNullOrBlank() && (store.autoSync || store.blockerEnabled || store.taskRemindersEnabled)) {
             WellbeingSyncWorker.enqueue(context)
         }
         // Re-arm the persistent focus guard (BOOT_COMPLETED is allowed to start

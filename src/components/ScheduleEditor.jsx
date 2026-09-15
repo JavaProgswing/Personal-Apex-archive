@@ -164,10 +164,10 @@ function ImageImportModal({ onClose, onImported }) {
 
   return (
     <div className="modal-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide" style={{ width: 720 }}>
+      <div className="modal wide" role="dialog" aria-modal="true" aria-label="Import timetable from image" style={{ width: 720 }}>
         <div className="row between">
           <h3 style={{ margin: 0 }}>Import timetable from image</h3>
-          <button className="ghost" onClick={onClose}>✕</button>
+          <button className="ghost" onClick={onClose} aria-label="Close timetable import">✕</button>
         </div>
         <p className="muted small" style={{ marginTop: 4 }}>
           Reads one or more screenshots of your timetable with a local vision model via Ollama. Nothing leaves your machine.
@@ -321,7 +321,7 @@ function ClassModal({ initial, onClose, onSave }) {
   function set(k, v) { setRow((r) => ({ ...r, [k]: v })); }
   return (
     <div className="modal-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div className="modal" role="dialog" aria-modal="true" aria-label={row.id ? "Edit class" : "New class"}>
         <h3>{row.id ? "Edit class" : "New class"}</h3>
         <div className="grid-2">
           <div className="form-row">

@@ -87,6 +87,52 @@ async function gh(pathname, opts = {}) {
   return res.json();
 }
 
+// Conditional GET with a persisted ETag. GitHub serves 304 Not Modified for
+// FREE (no rate-limit charge), so repeat lookups of unchanged users/events
+// cost nothing. We cache the *extracted* shape, not the raw body, to keep the
+// settings table small.
+async function ghConditional(pathname, extract) {
+  const key = 'github.etag.' + pathname;
+  let cached = null;
+  try { cached = JSON.parse(db.getSetting(key) || 'null'); } catch { cached = null; }
+
+  await awaitBudget();
+  const h = headers();
+  if (cached?.etag) h['If-None-Match'] = cached.etag;
+  const res = await fetch(`${BASE}${pathname}`, { headers: h });
+
+  const rem = res.headers.get('x-ratelimit-remaining');
+  const reset = res.headers.get('x-ratelimit-reset');
+  if (rem != null) rateState.remaining = +rem;
+  if (reset != null) rateState.resetAt = +reset * 1000;
+  rateState.lastUpdated = Date.now();
+
+  if (res.status === 304 && cached) return cached.data;
+  if (res.status === 403 || res.status === 429) {
+    const err = new Error(
+      `GitHub rate-limited (${rem ?? '?'} remaining). Resets at ${
+        reset ? new Date(+reset * 1000).toLocaleTimeString() : 'soon'
+      }. Add a token in Settings → GitHub.`
+    );
+    err.code = 'RATE_LIMIT';
+    err.resetAt = reset ? +reset * 1000 : null;
+    throw err;
+  }
+  if (res.status === 404) {
+    const err = new Error(`Not found: ${pathname}`);
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (!res.ok) throw new Error(`GitHub ${pathname} returned ${res.status}`);
+  const json = await res.json();
+  const data = extract ? extract(json) : json;
+  const etag = res.headers.get('etag');
+  if (etag) {
+    try { db.setSetting(key, JSON.stringify({ etag, data })); } catch { /* cache is optional */ }
+  }
+  return data;
+}
+
 function rateLimit() {
   return fetch(`${BASE}/rate_limit`, { headers: headers() })
     .then((r) => (r.ok ? r.json() : null))
@@ -94,7 +140,16 @@ function rateLimit() {
 }
 
 async function fetchUser(username) {
-  return gh(`/users/${encodeURIComponent(username)}`);
+  // Profiles rarely change — the ETag makes repeat syncs free. Keep only the
+  // fields we persist so the cache row stays tiny.
+  return ghConditional(`/users/${encodeURIComponent(username)}`, (u) => ({
+    login: u.login,
+    avatar_url: u.avatar_url,
+    bio: u.bio,
+    name: u.name,
+    public_repos: u.public_repos,
+    followers: u.followers,
+  }));
 }
 
 // Paginates /users/:u/repos across ALL pages. type=owner returns everything
@@ -133,22 +188,28 @@ async function fetchReadme(fullName) {
 }
 
 // Recent pushes — uses /users/:u/events/public (public event stream, last 90).
+// ETag-cached: an unchanged event stream answers 304 (free) and returns the
+// previously extracted pushes.
 async function fetchRecentActivity(username, limit = 30) {
   try {
-    const evs = await gh(`/users/${encodeURIComponent(username)}/events/public?per_page=${limit}`);
-    const pushes = [];
-    for (const e of evs || []) {
-      if (e.type !== 'PushEvent') continue;
-      for (const c of (e.payload?.commits || [])) {
-        pushes.push({
-          repo: e.repo?.name,
-          url: `https://github.com/${e.repo?.name}/commit/${c.sha}`,
-          message: c.message,
-          at: e.created_at,
-        });
-      }
-    }
-    return pushes;
+    return await ghConditional(
+      `/users/${encodeURIComponent(username)}/events/public?per_page=${limit}`,
+      (evs) => {
+        const pushes = [];
+        for (const e of evs || []) {
+          if (e.type !== 'PushEvent') continue;
+          for (const c of (e.payload?.commits || [])) {
+            pushes.push({
+              repo: e.repo?.name,
+              url: `https://github.com/${e.repo?.name}/commit/${c.sha}`,
+              message: c.message,
+              at: e.created_at,
+            });
+          }
+        }
+        return pushes;
+      },
+    );
   } catch {
     return [];
   }
@@ -175,9 +236,25 @@ async function syncPerson(personId) {
   });
 
   const repos = await fetchRepos(person.github_username);
+  // Skip repos whose pushed_at hasn't moved since our cached row — their
+  // languages can't have changed, so re-fetching /languages for all ~N repos
+  // on every sync was pure rate-limit burn. Only changed/new repos hit the API.
+  const cached = new Map(
+    dbh.prepare('SELECT github_id, pushed_at, languages FROM repos WHERE person_id = ?')
+      .all(person.id)
+      .map((row) => [row.github_id, row]),
+  );
+  let updated = 0;
   for (const r of repos) {
+    const prev = cached.get(r.id);
+    const unchanged = prev && prev.pushed_at === r.pushed_at && prev.languages;
     let languages = {};
-    try { languages = await fetchLanguages(r.full_name); } catch { /* per-repo fail is fine */ }
+    if (unchanged) {
+      try { languages = JSON.parse(prev.languages || '{}'); } catch { languages = {}; }
+    } else {
+      try { languages = await fetchLanguages(r.full_name); } catch { /* per-repo fail is fine */ }
+      updated++;
+    }
     db.upsertRepo({
       person_id: person.id,
       github_id: r.id,
@@ -199,7 +276,7 @@ async function syncPerson(personId) {
     if (pushes.length) db.insertActivityFeed(person.id, pushes);
   } catch { /* ignore */ }
   db.touchPersonScraped(person.id);
-  return { ok: true, count: repos.length };
+  return { ok: true, count: repos.length, updated };
 }
 
 // Sync everyone with a small worker pool. Workers consume from a shared

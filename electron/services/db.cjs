@@ -2183,6 +2183,54 @@ function activityTrend(days = 7) {
 
   return fillMissingDays([...map.values()], days);
 }
+// Weekly work-hours: productive minutes per day for the current Mon–Sun week,
+// against the user's target (settings key activity.weeklyTargetHours).
+// Counts focused desktop sessions + manual time entries; excludes the
+// 'desktop-open' presence lane so background windows can't inflate the total.
+function weekWorkSummary() {
+  const now = new Date();
+  const dow = (now.getDay() + 6) % 7; // 0 = Monday
+  const mon = new Date(now);
+  mon.setDate(now.getDate() - dow);
+  const monKey = isoDate(mon);
+  const rows = db
+    .prepare(
+      `SELECT date, COALESCE(SUM(mins), 0) AS mins FROM (
+         SELECT date, minutes AS mins FROM activity_sessions
+           WHERE category = 'productive' AND source != 'desktop-open' AND date >= ?
+         UNION ALL
+         SELECT date, minutes AS mins FROM time_entries
+           WHERE category = 'productive' AND date >= ?
+       ) GROUP BY date`,
+    )
+    .all(monKey, monKey);
+  const byDate = new Map(rows.map((r) => [r.date, r.mins]));
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(mon);
+    d.setDate(mon.getDate() + i);
+    const key = isoDate(d);
+    days.push({ date: key, minutes: byDate.get(key) || 0 });
+  }
+  const minutes = days.reduce((s, d) => s + d.minutes, 0);
+  const savedTarget = getSetting("activity.weeklyTargetHours");
+  const targetHours =
+    savedTarget == null || savedTarget === "" ? 35 : Math.max(0, +savedTarget || 0);
+  const targetMin = targetHours * 60;
+  // Pace through the end of today: 1/7 of the target per elapsed day.
+  const expectedMin = targetMin ? Math.round((targetMin * (dow + 1)) / 7) : 0;
+  return {
+    weekStart: monKey,
+    days,
+    minutes,
+    targetHours,
+    targetMin,
+    expectedMin,
+    behindMin: targetMin ? Math.max(0, expectedMin - minutes) : 0,
+    onPace: !targetMin || minutes >= expectedMin,
+  };
+}
+
 function fillMissingDays(data, days) {
   const map = new Map(data.map((d) => [d.date, d]));
   const result = [];
@@ -3042,6 +3090,7 @@ module.exports = {
   listTimeEntriesOn,
   activityTotalsOn,
   activityTrend,
+  weekWorkSummary,
   addActivitySession,
   upsertActivitySession,
   topAppsOn,

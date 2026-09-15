@@ -438,7 +438,49 @@ def wellbeing_from_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def upsert_routine(conn: sqlite3.Connection, item: RoutineIn) -> str:
-    item_id = item.id or make_id("routine")
+    item_id = item.id or None
+    wake_time = item.wake_time
+    sleep_time = item.sleep_time
+    payload = dict(item.payload or {})
+
+    # Resolve to the existing row for this DATE, not just this id. The desktop
+    # pushes a `desktop-<date>` id while a mobile PUT without an id used to
+    # mint a fresh `routine_*` row — leaving two rows for the same day, with
+    # updated_at deciding which one GET /routine/today returned. The desktop's
+    # periodic push always touched its own row last, so the phone's edited wake
+    # time silently lost and the alarm reverted. One row per date ends that.
+    existing = None
+    if item_id:
+        existing = conn.execute(
+            "SELECT id, wake_time, sleep_time, payload_json FROM routines WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+    if existing is None and item.date:
+        existing = conn.execute(
+            "SELECT id, wake_time, sleep_time, payload_json FROM routines WHERE date = ? ORDER BY updated_at DESC LIMIT 1",
+            (item.date,),
+        ).fetchone()
+        if existing:
+            item_id = existing["id"]
+    if not item_id:
+        item_id = make_id("routine")
+
+    # Preserve a wake/sleep time the phone (or web) set more recently than this
+    # write carries. A desktop's periodic sync pushes its own wakeTime (default
+    # 07:00) on every tick; without this guard that push reverts a time the user
+    # just set on their phone. lastEditedBy/editedAt are stamped by the mobile
+    # PUT and the desktop sync; ISO-8601 UTC strings compare lexicographically.
+    if existing:
+        ex_pl = json_load(existing["payload_json"] or "{}")
+        ex_by = ex_pl.get("lastEditedBy")
+        ex_edited = ex_pl.get("editedAt")
+        in_edited = payload.get("editedAt")
+        if ex_by in ("mobile", "web") and ex_edited and (not in_edited or in_edited < ex_edited):
+            wake_time = existing["wake_time"]
+            sleep_time = existing["sleep_time"]
+            payload["lastEditedBy"] = ex_by
+            payload["editedAt"] = ex_edited
+
     conn.execute(
         """
         INSERT INTO routines (id, date, name, wake_time, sleep_time, objective_id, linked_task_id, payload_json, updated_at)
@@ -457,11 +499,11 @@ def upsert_routine(conn: sqlite3.Connection, item: RoutineIn) -> str:
             item_id,
             item.date,
             item.name,
-            item.wake_time,
-            item.sleep_time,
+            wake_time,
+            sleep_time,
             item.objective_id,
             item.linked_task_id,
-            json_dump(item.payload),
+            json_dump(payload),
             now_iso(),
         ),
     )

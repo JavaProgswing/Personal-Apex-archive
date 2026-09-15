@@ -461,15 +461,17 @@ function PushRow({
             </div>
           )}
           <div className="push-meta muted">
-            <span
+            <button
+              type="button"
               className="push-person"
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenPerson();
               }}
+              aria-label={"Open profile for " + r.person_name}
             >
               by {r.person_name}
-            </span>
+            </button>
             {when && <span> · {relativeTime(when)}</span>}
             {(r.person_tags || []).slice(0, 3).map((t) => (
               <span key={t} className="pill" style={{ marginLeft: 6 }}>

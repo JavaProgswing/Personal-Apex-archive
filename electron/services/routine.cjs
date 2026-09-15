@@ -436,6 +436,23 @@ function tasksPayload(linkedTask) {
   }));
 }
 
+// Trimmed weekly work-hours snapshot for the phone's routine card. Null when
+// no target is set (or the summary isn't available yet).
+function weekWorkForSync() {
+  try {
+    const w = db.weekWorkSummary?.();
+    if (!w || !w.targetMin) return null;
+    return {
+      minutes: w.minutes,
+      targetHours: w.targetHours,
+      behindMin: w.behindMin,
+      onPace: w.onPace,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function syncNow() {
   const config = getConfig();
   if (!config.syncEnabled) return { ok: false, error: "sync-disabled" };
@@ -444,14 +461,45 @@ async function syncNow() {
   const linkedTask = taskForSync(config.linkedTaskId);
   const routineId = `desktop-${date}`;
   const objectiveId = config.objective ? `desktop-objective-${date}` : null;
+
+  // Respect a wake/sleep time the phone (or web) set more recently than we've
+  // adopted. Without this, our periodic push overwrites the server routine
+  // with the desktop's own wakeTime — reverting the phone's alarm to the
+  // desktop default (07:00) — and stomps the "edited on mobile" marker so the
+  // pull-side adoption never catches up. Adopt-then-preserve fixes both.
+  let wakeTime = config.wakeTime;
+  let sleepTime = config.sleepTime;
+  let routineMarker = { lastEditedBy: "desktop", editedAt: nowIso() };
+  try {
+    const server = await apiFetch("/routine/today");
+    const pl = server?.payload || {};
+    const applied = db.getSetting("routine.mobileEditApplied") || "";
+    if (
+      (pl.lastEditedBy === "mobile" || pl.lastEditedBy === "web") &&
+      pl.editedAt &&
+      pl.editedAt > applied &&
+      (server.wake_time || server.sleep_time)
+    ) {
+      if (server.wake_time) wakeTime = server.wake_time;
+      if (server.sleep_time) sleepTime = server.sleep_time;
+      saveConfig({
+        ...(server.wake_time ? { wakeTime: server.wake_time } : {}),
+        ...(server.sleep_time ? { sleepTime: server.sleep_time } : {}),
+      });
+      db.setSetting("routine.mobileEditApplied", pl.editedAt);
+      // Carry the mobile/web marker forward so this push doesn't revert it.
+      routineMarker = { lastEditedBy: pl.lastEditedBy, editedAt: pl.editedAt };
+    }
+  } catch { /* offline / not paired — fall back to the local config below */ }
+
   const payload = {
     routines: [
       {
         id: routineId,
         date,
         name: "Apex daily routine",
-        wake_time: config.wakeTime,
-        sleep_time: config.sleepTime,
+        wake_time: wakeTime,
+        sleep_time: sleepTime,
         objective_id: objectiveId,
         linked_task_id: linkedTask ? `desktop-task-${linkedTask.id}` : null,
         payload: {
@@ -461,6 +509,8 @@ async function syncNow() {
           closeGuard: config.closeGuard,
           reminderEveryMinutes: config.reminderEveryMinutes,
           source: "desktop",
+          weekWork: weekWorkForSync(),
+          ...routineMarker,
         },
       },
     ],

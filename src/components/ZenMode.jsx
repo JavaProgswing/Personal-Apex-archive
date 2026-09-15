@@ -7,18 +7,18 @@ const LOCKED_QUICK_MINUTES = [5, 10, 15, 25, 50, 90, 120, 180];
 const MODE_OPTIONS = [
   {
     key: "relaxed",
-    label: "Relaxed",
-    desc: "Logs drift and nudges blocked apps. You can still stop.",
+    label: "Monitor",
+    desc: "Notice distracting apps and nudge you back. You can stop anytime.",
   },
   {
     key: "strict",
-    label: "Strict",
-    desc: "Keeps allowed apps in front and brings Apex back on drift.",
+    label: "Shield",
+    desc: "Keep chosen work apps in bounds and interrupt distracting ones.",
   },
   {
     key: "locked",
     label: "Locked",
-    desc: "No blocked apps and no stopping until the timer finishes.",
+    desc: "The shield cannot be stopped until its timer finishes.",
   },
 ];
 const PROFILES = [
@@ -27,7 +27,7 @@ const PROFILES = [
   { key: "calm", label: "Calm", name: "Apex Focus - Calm Study" },
 ];
 
-export default function ZenMode({ onChanged, onActiveChange }) {
+export default function ZenMode({ onChanged, onActiveChange, openSignal = 0, hideIdle = false }) {
   const [active, setActive] = useState(null);
   const [history, setHistory] = useState([]);
   const [now, setNow] = useState(Date.now());
@@ -65,14 +65,12 @@ export default function ZenMode({ onChanged, onActiveChange }) {
   const [playlistState, setPlaylistState] = useState(null);
   const [lastSummary, setLastSummary] = useState(null);
   const [expanded, setExpanded] = useState(false);
-  // Stop isn't a persistent button while a block runs — double-click the live
-  // card to reveal "End now" for a few seconds.
-  const [endPrompt, setEndPrompt] = useState(false);
   // P7: latest Recall check-in verdict during a strict/locked Zen session.
   const [checkin, setCheckin] = useState(null);
   // P7: the final Recall review (fires after the session ends) — persists so the
   // verdict is visible post-session, not just as a fleeting pill.
   const [review, setReview] = useState(null);
+  const [reviewOpen, setReviewOpen] = useState(false); // long AI summary hidden by default
 
   useEffect(() => {
     refresh();
@@ -126,6 +124,10 @@ export default function ZenMode({ onChanged, onActiveChange }) {
     if (expanded) refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded]);
+
+  useEffect(() => {
+    if (openSignal > 0) setExpanded(true);
+  }, [openSignal]);
 
   useEffect(() => {
     if (seededAllowed) return;
@@ -217,6 +219,8 @@ export default function ZenMode({ onChanged, onActiveChange }) {
     setMessage(null);
     setProgress(null);
     setLastSummary(null);
+    setReview(null);
+    setReviewOpen(false);
     let playlist = null;
     const selectedProfile = PROFILES.find((p) => p.key === profile) || PROFILES[0];
     try {
@@ -312,7 +316,7 @@ export default function ZenMode({ onChanged, onActiveChange }) {
     const r = await api.spotify?.connect?.();
     if (r?.ok) {
       setPlaylistState(null);
-      setMessage("Spotify reconnected. Start Zen again to build the focus playlist.");
+      setMessage("Spotify reconnected. Start the shield again to build the focus playlist.");
     } else {
       setMessage("Spotify reconnect failed: " + (r?.error || "unknown"));
     }
@@ -323,6 +327,35 @@ export default function ZenMode({ onChanged, onActiveChange }) {
     setActive(z || null);
     onActiveChange?.(!!z, z || null);
     onChanged?.();
+  }
+
+  function reuseLastSetup() {
+    const source = lastSummary || {};
+    const rememberedMode = ["relaxed", "strict", "locked"].includes(source.mode)
+      ? source.mode
+      : "strict";
+    setTitle(review?.task || source.title || "Deep work");
+    setMode(rememberedMode);
+    setMinutes(Math.max(5, Number(source.planned_minutes) || 50));
+    setLastSummary(null);
+    setReview(null);
+    setReviewOpen(false);
+    setExpanded(true);
+  }
+
+  async function addReviewNextStep() {
+    const next = String(review?.next || "").trim();
+    if (!next) return;
+    await api.tasks.create({
+      title: next,
+      description: `Next step from focus review: ${review?.task || lastSummary?.title || "Focus block"}`,
+      category: "Deep work",
+      priority: 2,
+      estimated_minutes: 25,
+      tags: ["focus-review", "apex"],
+      links: [],
+    });
+    setMessage("Next step added to Tasks.");
   }
 
   const remaining = useMemo(() => {
@@ -338,39 +371,31 @@ export default function ZenMode({ onChanged, onActiveChange }) {
 
   if (active) {
     const isLocked = active.mode === "locked";
+    const activeModeMeta = MODE_OPTIONS.find((option) => option.key === active.mode) || MODE_OPTIONS[1];
     const activeAllowed = active.allowed_apps || [];
     const activeBlocked = active.blocked_apps || [];
-    const revealEnd = () => {
-      if (isLocked) return; // locked ends only when the timer hits zero
-      setEndPrompt(true);
-      setTimeout(() => setEndPrompt(false), 4000);
-    };
     return (
       <>
-        <section
-          className={`zen-panel active mode-${active.mode}`}
-          onDoubleClick={revealEnd}
-          title={isLocked ? undefined : "Double-click to end"}
-        >
+        <section className={`zen-panel active mode-${active.mode}`}>
           <div className="zen-meter" style={{ "--zen-progress": `${elapsedPct}%` }} />
           <div className="zen-active-main">
             <div>
               <div className="zen-kicker">
-                Zen mode
-                <span className={`zen-mode-pill ${active.mode}`}>{active.mode}</span>
+                Distraction shield
+                <span className={`zen-mode-pill ${active.mode}`}>{activeModeMeta.label}</span>
               </div>
               <h2 className="zen-title">{active.title}</h2>
               <div className="zen-meta">
                 <span>{zenPlaylistLabel(active, playlistState)}</span>
-                <span>{active.violations || 0} drift</span>
+                <span>{active.violations || 0} distraction{active.violations === 1 ? "" : "s"} blocked</span>
                 {checkin?.status && (
                   <span
                     title={checkin.why || checkin.next || ""}
                     style={{ color: checkin.status === "drifted" ? "var(--bad)" : "var(--ok)", fontWeight: 600 }}
                   >
                     {checkin.status === "drifted"
-                      ? `⚠ drifted${checkin.next ? " — " + checkin.next : ""}`
-                      : "✓ on track"}
+                      ? `Refocus${checkin.next ? " — " + checkin.next : ""}`
+                      : "Checkpoint: on track"}
                     {checkin.count ? ` · check-in ${checkin.count}` : ""}
                   </span>
                 )}
@@ -398,11 +423,9 @@ export default function ZenMode({ onChanged, onActiveChange }) {
               <button className="ghost small" onClick={() => extend(10)}>+10m</button>
               <button className="ghost small" onClick={() => extend(25)}>+25m</button>
               {isLocked ? (
-                <span className="zen-lock-tag" title="Locked focus ends only when the timer reaches zero">🔒 until timer ends</span>
-              ) : endPrompt ? (
-                <button className="primary small" onClick={() => stop("stopped")}>End now</button>
+                <span className="zen-lock-tag" title="Locked focus ends only when the timer reaches zero">Locked until timer ends</span>
               ) : (
-                <span className="zen-end-hint muted">double-click to end</span>
+                <button className="ghost small" onClick={() => stop("stopped")}>End focus</button>
               )}
             </div>
           </div>
@@ -420,34 +443,23 @@ export default function ZenMode({ onChanged, onActiveChange }) {
 
   return (
     <>
-      {review && (
-        <section
-          className="zen-panel"
-          style={{ marginBottom: 12, borderLeft: `3px solid ${review.verdict === "drifted" ? "var(--bad)" : review.verdict === "on-track" ? "var(--ok)" : "var(--border)"}` }}
-        >
-          <div className="row between" style={{ alignItems: "flex-start", gap: 12 }}>
-            <div>
-              <div className="zen-kicker">Focus review · {review.task}</div>
-              <strong style={{ color: review.verdict === "drifted" ? "var(--bad)" : review.verdict === "on-track" ? "var(--ok)" : "var(--text)" }}>
-                {review.verdict === "drifted" ? "⚠ Drifted" : review.verdict === "on-track" ? "✓ On track" : "Reviewed"}
-                {review.next ? ` — ${review.next}` : ""}
-              </strong>
-              {review.summary && (
-                <p className="muted" style={{ margin: "6px 0 0", fontSize: 13, lineHeight: 1.5 }}>{review.summary}</p>
-              )}
-            </div>
-            <button className="ghost small" onClick={() => setReview(null)}>Dismiss</button>
-          </div>
-        </section>
-      )}
-      {lastSummary && (
-        <ZenSummaryPanel
+      {(lastSummary || review) && (
+        <FocusVerdictCard
           summary={lastSummary}
-          onDismiss={() => setLastSummary(null)}
+          review={review}
+          open={reviewOpen}
+          onToggle={() => setReviewOpen((value) => !value)}
+          onReuse={reuseLastSetup}
+          onAddNext={addReviewNextStep}
+          onDismiss={() => {
+            setLastSummary(null);
+            setReview(null);
+            setReviewOpen(false);
+          }}
         />
       )}
       {!expanded ? (
-        <ZenIdle
+        hideIdle ? null : <ZenIdle
           title={title}
           mode={mode}
           setMode={setMode}
@@ -527,7 +539,7 @@ function ZenIdle({
     <section className="zen-panel zen-panel-compact">
       <div className="zen-quick">
         <div className="zen-quick-main">
-          <div className="zen-kicker">Zen mode</div>
+          <div className="zen-kicker">Distraction shield</div>
           <strong className="zen-quick-title">
             {activeTimer?.title || title || "Lock in"}
           </strong>
@@ -570,7 +582,7 @@ function ZenIdle({
           Tune
         </button>
         <button className="primary small" onClick={start} disabled={busy || !minutes}>
-          {busy ? "Starting..." : activeTimer ? "Protect timer" : mode === "locked" ? "Start locked" : "Start Zen"}
+          {busy ? "Starting..." : activeTimer ? "Protect timer" : mode === "locked" ? "Start locked" : "Start shield"}
         </button>
       </div>
       <PlaylistStatus state={playlistState} compact onReconnect={onReconnectSpotify} />
@@ -636,8 +648,8 @@ function ZenComposer({
       <div className="zen-compose">
         <div className="zen-compose-head">
           <div>
-            <div className="zen-kicker">Zen mode</div>
-            <h2 className="zen-title">Lock in</h2>
+            <div className="zen-kicker">Distraction shield</div>
+            <h2 className="zen-title">Set focus boundaries</h2>
           </div>
           <div className="zen-compose-actions">
             <button className="ghost small" onClick={onCollapse}>
@@ -857,11 +869,11 @@ function ZenComposer({
         <div className="zen-footer">
           <div className="zen-history">
             {history.slice(0, 3).map((z) => (
-              <span key={z.id}>{z.status} - {z.planned_minutes}m - {z.violations || 0} drift</span>
+              <span key={z.id}>{z.status} · {z.planned_minutes}m · {z.violations || 0} distractions</span>
             ))}
           </div>
           <button className="primary zen-start" onClick={start} disabled={busy || !minutes}>
-            {busy ? "Starting..." : activeTimer ? "Protect timer" : mode === "locked" ? "Start locked" : "Start Zen"}
+            {busy ? "Starting..." : activeTimer ? "Protect timer" : mode === "locked" ? "Start locked" : "Start shield"}
           </button>
         </div>
       </div>
@@ -901,50 +913,57 @@ function ZenStrictOverlay({ violation, mode, onDismiss }) {
   );
 }
 
-function ZenSummaryPanel({ summary, onDismiss }) {
+// One post-focus decision card. It works immediately from local timer data,
+// then enriches itself when Recall's AI review arrives instead of rendering a
+// second competing summary.
+function FocusVerdictCard({ summary, review, open, onToggle, onReuse, onAddNext, onDismiss }) {
   const events = summary?.violation_events || [];
   const start = summary?.started_at ? new Date(summary.started_at) : null;
   const end = summary?.ended_at ? new Date(summary.ended_at) : new Date();
   const actualMinutes = start
     ? Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
-    : summary?.planned_minutes;
+    : Number(summary?.planned_minutes) || 0;
+  const distractionCount = Number(summary?.violations) || events.length || 0;
   const topDistractions = summarizeViolations(events);
+  const drifted = review?.verdict === "drifted" || distractionCount >= 3;
+  const clean = review?.verdict === "on-track" && distractionCount <= 1;
+  const verdict = drifted ? "Needs a reset" : clean || distractionCount === 0 ? "Clean block" : "Mostly focused";
+  const tone = drifted ? "reset" : verdict === "Clean block" ? "clean" : "steady";
+  const next = review?.next || (drifted
+    ? "Shrink the next block and block the app that pulled you away."
+    : distractionCount
+      ? "Repeat the block and remove the main distraction before starting."
+      : "Keep the same setup for your next important block.");
+  const hasDetails = !!review?.summary || events.length > 0;
   return (
-    <section className="zen-panel zen-summary">
-      <div className="zen-summary-head">
-        <div>
-          <div className="zen-kicker">Zen summary</div>
-          <h2 className="zen-title">{summary?.title || "Focus block"}</h2>
-          <div className="zen-meta">
-            <span>{actualMinutes || 0}m</span>
-            <span>{summary?.status || "ended"}</span>
-            <span>{summary?.violations || 0} drift</span>
+    <section className={`zen-panel focus-verdict tone-${tone}`}>
+      <div className="focus-verdict-main">
+        <div className="focus-verdict-status" aria-hidden>{tone === "clean" ? "✓" : tone === "reset" ? "↺" : "•"}</div>
+        <div className="focus-verdict-copy">
+          <div className="zen-kicker">Focus result {review ? "· AI reviewed" : ""}</div>
+          <div className="focus-verdict-title-row">
+            <h3>{verdict}</h3>
+            <span>{actualMinutes} min</span>
+            <span>{distractionCount} distraction{distractionCount === 1 ? "" : "s"}</span>
           </div>
+          <strong>{review?.task || summary?.title || "Focus block"}</strong>
+          <p>{next}</p>
         </div>
-        <button className="ghost small" onClick={onDismiss}>Dismiss</button>
-      </div>
-      <div className="zen-summary-grid">
-        <div>
-          <small className="muted">Mode</small>
-          <strong>{summary?.mode || "strict"}</strong>
-        </div>
-        <div>
-          <small className="muted">Playlist</small>
-          <strong>{summary?.playlist_name || "none"}</strong>
-        </div>
-        <div>
-          <small className="muted">Distractions</small>
-          <strong>{topDistractions || "clean"}</strong>
+        <div className="focus-verdict-actions">
+          {review?.next && <button type="button" className="primary small" onClick={onAddNext}>Add next step</button>}
+          <button type="button" className="ghost small" onClick={onReuse}>Repeat</button>
+          {hasDetails && <button type="button" className="ghost xsmall" onClick={onToggle}>{open ? "Hide details" : "Details"}</button>}
+          <button type="button" className="ghost xsmall" onClick={onDismiss} aria-label="Dismiss focus result" title="Dismiss">×</button>
         </div>
       </div>
-      {events.length > 0 && (
-        <div className="zen-summary-events">
+      {open && hasDetails && (
+        <div className="focus-verdict-details">
+          {review?.summary && <p>{review.summary}</p>}
+          {topDistractions && <small>Main distraction{topDistractions.includes(",") ? "s" : ""}: {topDistractions}</small>}
           {events.slice(0, 5).map((event, i) => (
             <div key={`${event.at}-${i}`} className="zen-summary-event">
               <span>{prettyAppName(event.app) || event.app || "App"}</span>
-              <small className="muted">
-                {event.reason || "drift"} - {event.at ? shortTime(event.at) : ""}
-              </small>
+              <small className="muted">{event.reason || "Outside focus"} · {event.at ? shortTime(event.at) : ""}</small>
             </div>
           ))}
         </div>

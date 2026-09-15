@@ -26,6 +26,7 @@ export default function Overlay() {
   const [now, setNow] = useState(Date.now());
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState([]);
+  const [week, setWeek] = useState(null); // weekly work-hours vs target
   const [fg, setFg] = useState(null); // current foreground app (passive reminder)
   const tick = useRef(null);
 
@@ -40,8 +41,28 @@ export default function Overlay() {
     try {
       const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD local
       setTasks((await api.overlay?.taskTimes?.(today)) || []);
+      setWeek((await api.activity?.weekWork?.()) || null);
     } catch { /* ignore */ }
   }
+
+  // Quick actions — start a 25-min focus block on the top open task (falls
+  // back to a generic "Focus" block), extend, or stop the running one.
+  async function quickStart() {
+    let title = "Focus";
+    let taskId = null;
+    try {
+      const open = ((await api.tasks?.list?.({ kind: "task" })) || [])
+        .filter((t) => !t.completed)
+        .sort((a, b) => (a.priority || 3) - (b.priority || 3));
+      if (open[0]) { title = open[0].title; taskId = open[0].id; }
+    } catch { /* generic block is fine */ }
+    try {
+      await api.timer?.start?.({ kind: "task", title, task_id: taskId, planned_minutes: 25 });
+      refreshTimer();
+    } catch { /* ignore */ }
+  }
+  async function quickExtend() { try { await api.timer?.extend?.(10); refreshTimer(); } catch {} }
+  async function quickStop() { try { await api.timer?.stop?.(); refreshTimer(); } catch {} }
 
   useEffect(() => {
     refreshTimer();
@@ -74,6 +95,9 @@ export default function Overlay() {
   const todayTotal = tasks.reduce((s, t) => s + (t.minutes || 0), 0);
   // Passive focus reminder: no active timer but sitting on a distraction app.
   const passiveDistraction = !active && fg?.category === "distraction";
+  const weekOn = week && week.targetMin > 0;
+  const weekPct = weekOn ? Math.min(100, (week.minutes / week.targetMin) * 100) : 0;
+  const pacePct = weekOn ? Math.min(100, (week.expectedMin / week.targetMin) * 100) : 0;
 
   return (
     <div className="ov-root" onMouseEnter={onEnter} onMouseLeave={onLeave}>
@@ -82,6 +106,7 @@ export default function Overlay() {
         <span className="ov-title" title={active?.title || fg?.app || ""}>
           {active ? active.title
             : passiveDistraction ? `${fg.app} — refocus?`
+            : weekOn ? `Week ${fmtMin(week.minutes)} / ${week.targetHours}h`
             : "No focus timer"}
         </span>
         {active && (
@@ -97,6 +122,27 @@ export default function Overlay() {
           <div className="ov-panel-head">
             <strong>Today's focus</strong>
             <span className="ov-muted">{fmtMin(todayTotal)}</span>
+          </div>
+          {weekOn && (
+            <div className="ov-week" title={`Pace marker = where you'd be at ${week.targetHours}h/week`}>
+              <div className="ov-week-bar">
+                <span className="ov-week-fill" style={{ width: weekPct + "%" }} />
+                <span className="ov-week-pace" style={{ left: pacePct + "%" }} />
+              </div>
+              <span className={"ov-muted" + (week.onPace ? "" : " ov-behind")}>
+                {week.onPace ? "on pace" : fmtMin(week.behindMin) + " behind"}
+              </span>
+            </div>
+          )}
+          <div className="ov-actions">
+            {active ? (
+              <>
+                <button className="ov-btn" onClick={quickExtend}>+10m</button>
+                <button className="ov-btn" onClick={quickStop}>■ stop</button>
+              </>
+            ) : (
+              <button className="ov-btn" onClick={quickStart}>▶ focus 25m</button>
+            )}
           </div>
           {active && (
             <div className="ov-row ov-current">

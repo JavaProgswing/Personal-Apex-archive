@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import api from "../../lib/api.js";
 import { daysUntil, niceDate } from "../../lib/date.js";
 import BrainDumpModal from "../BrainDumpModal.jsx";
+import TaskTransferModal from "../TaskTransferModal.jsx";
 
 // Simplified + split categories. SWE is now "Deep work" (clearer intent),
 // Health was added so workouts/sleep don't hide inside Personal, and Leisure
@@ -58,7 +59,7 @@ const GROUP_OPTIONS = [
   { value: "priority", label: "By priority" },
 ];
 
-export default function Tasks() {
+export default function Tasks({ embedded = false }) {
   const [tasks, setTasks] = useState([]);
   const [kind, setKind] = useState("task");
   const [completed, setCompleted] = useState(false); // false / true / null(any)
@@ -69,6 +70,7 @@ export default function Tasks() {
   const [editing, setEditing] = useState(null);
   const [showNew, setShowNew] = useState(false);
   const [showBrainDump, setShowBrainDump] = useState(false);
+  const [showTransfer, setShowTransfer] = useState(false);
   const [importToast, setImportToast] = useState(null);
   const [quickTitle, setQuickTitle] = useState("");
 
@@ -82,6 +84,21 @@ export default function Tasks() {
   useEffect(() => {
     reload(); /* eslint-disable-next-line */
   }, [kind, completed, category, q]);
+
+  // Import goals from a roadmap-tracker HTML file → tasks tagged "roadmap".
+  // Deterministic parse in main (no AI); re-importing skips days already added.
+  async function importRoadmap() {
+    if (!api.roadmap?.import || !api.settings?.pickFile) return;
+    const filePath = await api.settings.pickFile([{ name: "Roadmap (HTML)", extensions: ["html", "htm"] }]);
+    if (!filePath) return;
+    const r = await api.roadmap.import(filePath);
+    if (!r?.ok) { setImportToast({ added: 0, summary: r?.error || "Import failed." }); return; }
+    setImportToast({
+      added: r.added,
+      summary: `${r.skipped ? `${r.skipped} already present · ` : ""}Tagged “roadmap”. Lock folders until they’re done in Settings → Focus lock.`,
+    });
+    reload();
+  }
 
   // Cmd/Ctrl+Shift+B → open brain dump while on Tasks. (Cmd+Shift+N is
   // already wired globally to quick-capture in App.jsx.)
@@ -195,20 +212,36 @@ export default function Tasks() {
   return (
     <>
       <section className="tasks-hero">
-        <div className="tasks-hero-copy">
-          <h1 className="page-title">Tasks</h1>
-          <p className="muted">
-            Capture work, habits, and side-project ideas in one place. Start
-            timers directly from rows when it is time to lock in.
-          </p>
-        </div>
+        {!embedded && (
+          <div className="tasks-hero-copy">
+            <h1 className="page-title">Tasks</h1>
+            <p className="muted">
+              Capture work, habits, and side-project ideas in one place. Start
+              timers directly from rows when it is time to lock in.
+            </p>
+          </div>
+        )}
         <div className="tasks-hero-actions">
           <button
             className="ghost"
             onClick={() => setShowBrainDump(true)}
-            title="Paste a chat or text dump and Apex extracts tasks (Ctrl+Shift+B)"
+            title="Paste text or choose a source file, then review AI-inferred tasks"
           >
-            Brain dump
+            AI inbox
+          </button>
+          <button
+            className="ghost"
+            onClick={() => setShowTransfer(true)}
+            title="Import or export tasks as JSON, CSV, or a readable checklist"
+          >
+            Import / export
+          </button>
+          <button
+            className="ghost"
+            onClick={importRoadmap}
+            title="Import goals from a roadmap tracker (.html) as tasks"
+          >
+            Import roadmap
           </button>
           <button
             className="ghost"
@@ -228,8 +261,14 @@ export default function Tasks() {
         <div className="tasks-import-toast">
           <div>
             <strong>
-              Imported {importToast.added} task
-              {importToast.added === 1 ? "" : "s"}
+              {importToast.export ? (
+                "Export complete"
+              ) : (
+                <>
+                  Imported {importToast.added} task
+                  {importToast.added === 1 ? "" : "s"}
+                </>
+              )}
             </strong>
             {importToast.summary && (
               <small className="muted">{importToast.summary}</small>
@@ -488,6 +527,17 @@ export default function Tasks() {
           setImportToast(info);
           reload();
           // Auto-dismiss the toast after a bit so the page stays clean.
+          setTimeout(() => setImportToast(null), 8000);
+        }}
+      />
+      <TaskTransferModal
+        open={showTransfer}
+        currentKind={kind}
+        onClose={() => setShowTransfer(false)}
+        onDone={(info) => {
+          setShowTransfer(false);
+          setImportToast(info);
+          reload();
           setTimeout(() => setImportToast(null), 8000);
         }}
       />
@@ -834,7 +884,12 @@ function TaskModal({ task, defaults, onClose, onSaved }) {
       className="modal-scrim"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="modal">
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={(task ? "Edit " : "New ") + (isInterest ? "interest" : isHabit ? "habit" : "task")}
+      >
         <h3>
           {task ? "Edit" : "New"}{" "}
           {isInterest ? "interest" : isHabit ? "habit" : "task"}

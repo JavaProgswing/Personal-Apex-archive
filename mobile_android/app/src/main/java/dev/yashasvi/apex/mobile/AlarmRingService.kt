@@ -50,12 +50,12 @@ class AlarmRingService : Service() {
             return@Runnable
         }
         val recentAutoSnooze =
-            System.currentTimeMillis() - store.lastAutoSnoozeAt < 25 * 60_000L
+            System.currentTimeMillis() - store.lastAutoSnoozeAt < (store.snoozeMinutes + 15) * 60_000L
         if (recentAutoSnooze) {
             postMissedNotification(currentKind)
         } else {
             store.lastAutoSnoozeAt = System.currentTimeMillis()
-            RoutineAlarmScheduler.snooze(this, currentKind, 10)
+            RoutineAlarmScheduler.snooze(this, currentKind, store.snoozeMinutes)
             postMissedNotification(currentKind, snoozed = true)
         }
         stopRinging("timed out")
@@ -108,8 +108,9 @@ class AlarmRingService : Service() {
             }
             ACTION_SNOOZE -> {
                 val kind = intent.getStringExtra(EXTRA_KIND) ?: "wake_alarm"
-                RoutineAlarmScheduler.snooze(this, kind, 10)
-                stopRinging("snoozed 10 min")
+                val mins = ApexStore(this).snoozeMinutes
+                RoutineAlarmScheduler.snooze(this, kind, mins)
+                stopRinging("snoozed $mins min")
                 return START_NOT_STICKY
             }
         }
@@ -175,7 +176,7 @@ class AlarmRingService : Service() {
         }
         builder
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setColor((if (hard) 0xFFE5675C else 0xFF38D8C4).toInt())
+            .setColor((if (hard) 0xFFFF5C7A else 0xFF7C5CFF).toInt())
             .setContentTitle(title)
             .setContentText(text)
             .setCategory(Notification.CATEGORY_ALARM)
@@ -186,7 +187,7 @@ class AlarmRingService : Service() {
             // A hard alarm gets NO stop verbs in the shade — the only way out
             // is the in-app PIN screen (the full-screen intent opens it).
             builder
-                .addAction(action(ACTION_SNOOZE, "Snooze 10", 7502))
+                .addAction(action(ACTION_SNOOZE, "Snooze ${ApexStore(this).snoozeMinutes}", 7502))
                 .addAction(action(ACTION_DISMISS, "Dismiss", 7503))
                 .addAction(action(ACTION_AWAKE, if (isSleep) "Going to bed" else "I'm awake", 7504))
         }
@@ -201,7 +202,10 @@ class AlarmRingService : Service() {
     private fun startRinging() {
         if (player?.isPlaying == true) return
         val store = ApexStore(this)
-        val uri: Uri = store.wakeRingtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        // A custom alarm may carry its own sound; otherwise use the shared wake
+        // sound, then the system default.
+        val uriStr = customAlarmFor(currentKind)?.soundUri ?: store.wakeRingtoneUri
+        val uri: Uri = uriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         try {
@@ -271,7 +275,7 @@ class AlarmRingService : Service() {
                 .setColor(0xFFF5B84B.toInt())
                 .setContentTitle(if (isSleep) "Sleep alarm unanswered" else "Wake alarm unanswered")
                 .setContentText(
-                    if (snoozed) "Rang for 3 minutes - ringing again in 10."
+                    if (snoozed) "Rang for 3 minutes - ringing again in ${ApexStore(this).snoozeMinutes} min."
                     else "Rang twice with no answer. Giving up until tomorrow.",
                 )
                 .setContentIntent(open)

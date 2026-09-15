@@ -12,14 +12,11 @@ import { prettyAppName } from "../../lib/appName.js";
 // the labels alone read cleaner and stay consistent across themes (some
 // fonts render emoji oddly; some don't render them at all).
 const TABS = [
-  { key: "schedule",      label: "Schedule" },
-  { key: "activity",      label: "Activity" },
-  { key: "recall",        label: "Recall" },
+  { key: "general",       label: "General" },
+  { key: "focus",         label: "Focus" },
+  { key: "tracking",      label: "Tracking" },
   { key: "mobile",        label: "Mobile" },
-  { key: "goals",         label: "Goals" },
   { key: "integrations",  label: "Integrations" },
-  { key: "appearance",    label: "Appearance" },
-  { key: "notifications", label: "Notifications" },
   { key: "data",          label: "Data" },
 ];
 
@@ -100,8 +97,8 @@ function MobileSettingsOverview({ all }) {
   );
 }
 
-export default function Settings() {
-  const [tab, setTab] = useState("schedule");
+export default function Settings({ go }) {
+  const [tab, setTab] = useState("general");
   const [all, setAll] = useState({});
   const [msg, setMsg] = useState(null);
 
@@ -118,14 +115,11 @@ export default function Settings() {
   // Section descriptions - shown beneath the nav rail label on hover and
   // as a sublabel under the active section's title.
   const SECTION_BLURB = {
-    schedule: "Timetable, classes, course materials",
-    activity: "Desktop window tracking, idle thresholds",
-    recall: "Timed screen capture → local AI recap",
+    general: "Appearance, startup and notifications",
+    focus: "Focus lock and optional AI review",
+    tracking: "Desktop activity and privacy controls",
     mobile: "Phone pairing · cloud sync · ADB import",
-    goals: "Weekly goals, competitive-programming cadence",
     integrations: "Ollama · Spotify · GitHub",
-    appearance: "Theme, accent, contrast, fonts",
-    notifications: "Class alerts, deadlines, streak nudges",
     data: "Backup, restore, clear, seed",
   };
   const activeTab = TABS.find((t) => t.key === tab) || TABS[0];
@@ -158,6 +152,11 @@ export default function Settings() {
             );
           })}
         </nav>
+        <div className="settings-rail-shortcuts">
+          <small className="muted">Managed elsewhere</small>
+          <button type="button" className="ghost small" onClick={() => go?.("plan")}>Schedule → Plan</button>
+          <button type="button" className="ghost small" onClick={() => go?.("practice")}>Goals → Practice</button>
+        </div>
       </aside>
 
       {/* Right pane - single-column content, capped at a comfortable
@@ -172,11 +171,19 @@ export default function Settings() {
         <ScheduleTab all={all} setAll={setAll} save={save} setMsg={setMsg} />
       )}
 
-      {tab === "activity" && (
+      {tab === "tracking" && (
         <ActivityTab all={all} setAll={setAll} save={save} setMsg={setMsg} />
       )}
 
-      {tab === "recall" && <RecallTab setMsg={setMsg} />}
+      {tab === "focus" && (
+        <>
+          <FocusLockTab all={all} setAll={setAll} save={save} setMsg={setMsg} />
+          <SectionHeader title="AI focus review" hint="Optional screen-based check-ins and concise post-session recaps." />
+          <Collapse title="Recall review" hint="Capture controls, privacy and recap history">
+            <RecallTab setMsg={setMsg} />
+          </Collapse>
+        </>
+      )}
 
       {tab === "mobile" && (
         <>
@@ -226,6 +233,8 @@ export default function Settings() {
         </>
       )}
 
+      {tab === "__focuslock" && <FocusLockTab all={all} setAll={setAll} save={save} setMsg={setMsg} />}
+
       {tab === "integrations" && (
         <>
           <SettingsOverview
@@ -272,11 +281,15 @@ export default function Settings() {
         </>
       )}
 
-      {tab === "appearance" && (
-        <AppearanceTab all={all} setAll={setAll} save={save} />
+      {tab === "general" && (
+        <>
+          <AppearanceTab all={all} setAll={setAll} save={save} />
+          <SectionHeader title="Notifications" hint="Only the nudges you choose." />
+          <Collapse title="Notification rules" hint="Classes, deadlines and streaks">
+            <NotificationsTab />
+          </Collapse>
+        </>
       )}
-
-      {tab === "notifications" && <NotificationsTab />}
 
       {tab === "data" && (
         <>
@@ -358,6 +371,198 @@ function Collapse({ title, hint, children, defaultOpen = false }) {
       </summary>
       <div className="settings-collapse-body">{children}</div>
     </details>
+  );
+}
+
+// Focus lock — import roadmap goals as Apex tasks, then lock folders (e.g.
+// D:\Games) until enough of those goals are done. Soft + reversible: apps
+// launched from a locked folder are closed while the lock is on; nothing is
+// deleted. Enforcement is Windows-only and resumes on app restart.
+function FocusLockTab() {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+
+  async function refresh() {
+    try { setStatus(await api.folderLock.status()); } catch { setStatus(null); }
+  }
+  useEffect(() => {
+    refresh();
+    const offs = [
+      api.folderLock.onUpdate?.(refresh),
+      api.folderLock.onBlocked?.(refresh),
+      api.folderLock.onReleased?.((p) => {
+        refresh();
+        flash(p?.reason === "goals-complete" ? "Goals reached — folders unlocked." : "Folder lock off.");
+      }),
+    ].filter(Boolean);
+    return () => offs.forEach((o) => { try { o(); } catch { /* ignore */ } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function flash(m) { setNote(m); setTimeout(() => setNote(null), 2800); }
+
+  async function importRoadmap() {
+    setBusy(true);
+    try {
+      const filePath = await api.settings.pickFile([{ name: "Roadmap (HTML)", extensions: ["html", "htm"] }]);
+      if (!filePath) return;
+      const r = await api.roadmap.import(filePath);
+      if (!r?.ok) { flash(r?.error || "Import failed."); return; }
+      flash(`Imported ${r.added} goal${r.added === 1 ? "" : "s"}${r.skipped ? ` · skipped ${r.skipped} already present` : ""}.`);
+      refresh();
+    } finally { setBusy(false); }
+  }
+
+  async function addFolder() {
+    setBusy(true);
+    try {
+      const s = await api.folderLock.addFolder();
+      setStatus(s);
+      if (s?.error) flash(s.error);
+    } finally { setBusy(false); }
+  }
+  async function removeFolder(p) { setStatus(await api.folderLock.removeFolder(p)); }
+  async function setThreshold(v) {
+    setStatus(await api.folderLock.setConfig({ goalThreshold: Math.max(0, parseInt(v, 10) || 0) }));
+  }
+  async function setHold(on) { setStatus(await api.folderLock.setConfig({ hold: on })); }
+
+  async function arm() {
+    if (!status?.folders?.length) { flash("Add at least one folder to lock first."); return; }
+    if (!status?.threshold) { flash("Set how many goals must be done to unlock."); return; }
+    setBusy(true);
+    try { setStatus(await api.folderLock.arm({})); flash("Lock armed."); }
+    finally { setBusy(false); }
+  }
+  async function disarm() {
+    setBusy(true);
+    try {
+      const r = await api.folderLock.stop();
+      setStatus(r);
+      if (r && r.ok === false) flash(r.message || "Can't unlock yet.");
+      else flash("Lock off.");
+    } finally { setBusy(false); }
+  }
+
+  const st = status || {};
+  const done = st.done || 0, threshold = st.threshold || 0;
+  const left = Math.max(0, threshold - done);
+  const supported = st.supported !== false;
+  const holdLocked = st.armed && st.hold && !st.satisfied;
+
+  return (
+    <>
+      <SettingsOverview
+        items={[
+          {
+            label: "Lock",
+            value: st.armed ? (st.running ? "Active" : "Armed") : "Off",
+            detail: st.armed ? `${st.folders?.length || 0} folder(s)` : "Not enforcing",
+            tone: st.armed ? "warn" : "info",
+          },
+          {
+            label: "Roadmap goals",
+            value: `${st.done || 0} / ${st.total || 0}`,
+            detail: "Completed / imported",
+            tone: st.total ? "ok" : "info",
+          },
+          {
+            label: "Unlock at",
+            value: threshold ? `${threshold} done` : "—",
+            detail: st.armed ? (left ? `${left} to go` : "Reached") : "Threshold",
+            tone: st.armed && !left ? "ok" : "info",
+          },
+        ]}
+      />
+
+      <SectionHeader
+        title="Roadmap goals"
+        hint="Import goals from your roadmap tracker (.html) as Apex tasks."
+      />
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, margin: "10px 0" }}>
+        <button className="primary" onClick={importRoadmap} disabled={busy}>Import roadmap goals…</button>
+        <small className="muted" style={{ lineHeight: 1.5 }}>
+          Each day becomes a task tagged “roadmap”. Re-importing skips days you already have.
+          Completing those tasks counts toward the unlock below.
+        </small>
+      </div>
+
+      <SectionHeader
+        title="Locked folders"
+        hint="While the lock is on, any app launched from these folders is closed until you finish enough goals."
+      />
+      {!supported && (
+        <div className="muted" style={{ marginBottom: 8 }}>
+          Folder-lock enforcement is Windows-only on this build.
+        </div>
+      )}
+      <div className="folderlock-list">
+        {(st.folders || []).length === 0 && (
+          <small className="muted">No folders yet — add one like <code>D:\Games</code>.</small>
+        )}
+        {(st.folders || []).map((f) => (
+          <div
+            key={f}
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 0" }}
+          >
+            <code style={{ wordBreak: "break-all" }}>{f}</code>
+            <button className="ghost danger" onClick={() => removeFolder(f)} disabled={holdLocked}>Remove</button>
+          </div>
+        ))}
+      </div>
+      <div style={{ margin: "10px 0" }}>
+        <button className="ghost" onClick={addFolder} disabled={busy || holdLocked}>+ Add folder…</button>
+      </div>
+
+      <hr className="soft" />
+      <div className="form-row" style={{ maxWidth: 280 }}>
+        <label>Unlock after this many goals done</label>
+        <input
+          type="number" min={1} max={st.total || 28} step={1}
+          style={{ width: "100%" }}
+          value={threshold}
+          onChange={(e) => setStatus({ ...st, threshold: parseInt(e.target.value, 10) || 0 })}
+          onBlur={(e) => setThreshold(e.target.value)}
+          disabled={holdLocked}
+        />
+      </div>
+      <ToggleRow
+        label="Hold mode"
+        sub="Can’t turn the lock off until the goals are done."
+        checked={!!st.hold}
+        onChange={setHold}
+        disabled={holdLocked}
+      />
+
+      <hr className="soft" />
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", margin: "10px 0" }}>
+        {st.armed ? (
+          <button className="danger" onClick={disarm} disabled={busy}>
+            {holdLocked ? "Locked (hold)" : "Turn lock off"}
+          </button>
+        ) : (
+          <button className="primary" onClick={arm} disabled={busy || !supported}>Arm lock</button>
+        )}
+        <small className="muted">
+          {st.armed
+            ? (left ? `Enforcing — ${left} more goal${left === 1 ? "" : "s"} to unlock.` : "Goals reached — unlocking.")
+            : "Off — folders are free."}
+        </small>
+      </div>
+
+      {note && (
+        <div className="muted" style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "var(--surface-2, rgba(127,127,127,.08))" }}>
+          {note}
+        </div>
+      )}
+
+      <p className="muted" style={{ marginTop: 12, fontSize: 12, lineHeight: 1.5 }}>
+        Soft &amp; reversible — nothing is deleted or hidden. Apps started from a locked folder are
+        simply closed while the lock is on. Enforcement runs only while Apex is open and resumes
+        automatically after a restart.
+      </p>
+    </>
   );
 }
 
@@ -895,12 +1100,18 @@ function CourseMaterialEditor({ courses, material, onClose, onSaved }) {
 
   return (
     <div className="modal-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ maxWidth: 720 }}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={material ? "Edit course material" : "New course material"}
+        style={{ maxWidth: 720 }}
+      >
         <div className="row between" style={{ alignItems: "center" }}>
           <h3 style={{ margin: 0 }}>
             {material ? "Edit material" : "New course material"}
           </h3>
-          <button className="ghost" onClick={onClose}>✕</button>
+          <button className="ghost" onClick={onClose} aria-label="Close course material editor">✕</button>
         </div>
         <div className="grid-2" style={{ marginTop: 10 }}>
           <div className="form-row">
@@ -1119,6 +1330,25 @@ function ActivityTab({ all, setAll, save, setMsg }) {
               value={all["activity.idleThresholdMin"] || 5}
               onChange={(e) => setAll({ ...all, "activity.idleThresholdMin": e.target.value })}
               onBlur={(e) => save("activity.idleThresholdMin", e.target.value)} />
+          </div>
+          <div className="form-row">
+            <label>Weekly work target (hours, 0 = off)</label>
+            <input type="number" min={0} max={100} step={1}
+              value={all["activity.weeklyTargetHours"] ?? 35}
+              onChange={(e) => setAll({ ...all, "activity.weeklyTargetHours": e.target.value })}
+              onBlur={(e) => save("activity.weeklyTargetHours", e.target.value)} />
+          </div>
+          <div className="form-row">
+            <label className="row" style={{ gap: 8, alignItems: "center", cursor: "pointer" }}>
+              <input type="checkbox"
+                checked={(all["timer.strictGuard"] ?? "1") !== "0"}
+                onChange={(e) => {
+                  const v = e.target.checked ? "1" : "0";
+                  setAll({ ...all, "timer.strictGuard": v });
+                  save("timer.strictGuard", v);
+                }} />
+              <span>Strict focus guard — raise Apex when drifting to a distraction during a task timer</span>
+            </label>
           </div>
         </div>
       </div>
@@ -2990,8 +3220,6 @@ function RecallTab({ setMsg }) {
       <span>{label}</span>
     </label>
   );
-  const lastReview = summaries.find((s) => s.focus_task);
-
   return (
     <>
       <SettingsOverview
@@ -3004,13 +3232,6 @@ function RecallTab({ setMsg }) {
           { label: "Privacy", value: "On-device", detail: "Raw frames dropped", tone: "ok" },
         ]}
       />
-
-      {lastReview && (
-        <div className="card" style={{ marginBottom: 16, borderColor: "var(--accent)" }}>
-          <div className="card-title" style={{ margin: 0 }}>Last task review · {lastReview.focus_task}</div>
-          <small className="muted" style={{ display: "block", marginTop: 4 }}>{lastReview.summary}</small>
-        </div>
-      )}
 
       <div className="card" style={{ marginBottom: 16 }}>
         {status.active ? (
@@ -3119,34 +3340,37 @@ function RecallTab({ setMsg }) {
         </div>
       </details>
 
-      <div className="row between" style={{ alignItems: "baseline", marginTop: 8 }}>
-        <SectionHeader title="Recent recaps" hint="On-device, newest first." />
-        {summaries.length > 0 && (
-          <button className="ghost small danger" onClick={clearAll} title="Delete every recap (local + synced)">Clear all</button>
-        )}
-      </div>
-      <div className="card">
+      <details className="card recall-history">
+        <summary>
+          <span><strong>Focus history</strong><small className="muted">Concise recaps, newest first</small></span>
+          <span className="pill gray">{summaries.length}</span>
+        </summary>
+        <div className="recall-history-body">
+          {summaries.length > 0 && (
+            <div className="row between recall-history-actions">
+              <small className="muted">Details stay hidden until you open this section.</small>
+              <button className="ghost small danger" onClick={clearAll}>Clear all</button>
+            </div>
+          )}
         {summaries.length === 0 ? (
           <small className="muted">No recaps yet.</small>
         ) : (
           summaries.map((s) => (
-            <div key={s.id} className="day-summary-event" style={{ alignItems: "flex-start" }}>
-              <code>{(s.started_at || "").slice(11, 16)}</code>
-              <div style={{ flex: 1, minWidth: 0 }}>
+            <div key={s.id} className="recall-history-row">
+              <time>{(s.started_at || "").slice(0, 10)}</time>
+              <div>
                 <strong>
                   {(s.started_at || "").slice(11, 16)}–{(s.ended_at || "").slice(11, 16)}
-                  {s.focus_task ? <span className="pill teal" style={{ marginLeft: 6, fontSize: 9 }}>task</span> : null}
-                  <span className="muted" style={{ fontWeight: 400 }}>
-                    {" "}· {s.frame_count}f{s.audio_seconds ? ` · 🎙${s.audio_seconds}s` : ""}{s.model ? ` · ${s.model}` : ""}
-                  </span>
+                  {s.focus_task ? ` · ${s.focus_task}` : " · General review"}
                 </strong>
-                <small className="muted" style={{ display: "block", marginTop: 2 }}>{s.summary}</small>
+                <small className="muted">{s.summary}</small>
               </div>
-              <button className="ghost xsmall danger" title="Delete this recap" onClick={() => removeRecap(s.id)}>✕</button>
+              <button className="ghost xsmall danger" title="Delete this recap" onClick={() => removeRecap(s.id)}>Remove</button>
             </div>
           ))
         )}
-      </div>
+        </div>
+      </details>
     </>
   );
 }
@@ -3155,31 +3379,18 @@ function RecallTab({ setMsg }) {
 // Theme picker with live preview swatches. Also exposes the legacy density
 // + reduced-motion toggles if we add them later.
 function AppearanceTab({ all, setAll, save }) {
-  const current = all["ui.theme"] || "apex-focus";
+  const current = all["ui.theme"] || "dark";
   const customAccent = all["ui.customAccent"] || "";
 
-  // Curated catalog. Six palettes, each a distinct mood: signature teal,
-  // cool slate, warm sand, green moss, OLED black, and one light. Fonts are
-  // unified app-wide (Inter + Sora display + JetBrains Mono).
+  // One base identity, two modes. Deep graphite + violet, flat fills — no
+  // gradients. Fonts unified app-wide (Inter + Sora display + JetBrains Mono).
   const THEMES = [
-    { key: "apex-focus", label: "Apex",
-      desc: "Graphite + teal. The signature - matches web and mobile.",
-      swatches: ["#0c0d0f", "#2ec7b4", "#ff6b7a", "#f5b84b"] },
-    { key: "slate", label: "Slate",
-      desc: "Cool neutral slate + soft periwinkle. Calm and pro.",
-      swatches: ["#0e1014", "#8aa0ff", "#6fcf97", "#f2788c"] },
-    { key: "sand", label: "Sand",
-      desc: "Warm taupe + muted clay. Cozy dark.",
-      swatches: ["#100f0d", "#d7a36a", "#8bc6a0", "#e0826a"] },
-    { key: "moss", label: "Moss",
-      desc: "Desaturated green-gray + sage. Quiet focus.",
-      swatches: ["#0d100e", "#82c79e", "#d6b06a", "#e0796f"] },
-    { key: "obsidian", label: "Obsidian",
-      desc: "True OLED black + cyan glow. Lights off.",
-      swatches: ["#000000", "#00e5ff", "#2fe6a0", "#ff4d72"] },
-    { key: "default-light", label: "Daylight",
-      desc: "Calm off-white + indigo. For bright rooms.",
-      swatches: ["#fafbfc", "#4263eb", "#16a34a", "#ea580c"] },
+    { key: "dark", label: "Dark",
+      desc: "Deep graphite + violet. Flat, gradient-free.",
+      swatches: ["#0f1115", "#7c5cff", "#3ddc97", "#ff5c7a"] },
+    { key: "light", label: "Light",
+      desc: "Same identity on paper. For bright rooms.",
+      swatches: ["#f7f8fa", "#6c4cf5", "#16a34a", "#dc2626"] },
   ];
 
   // Curated accents the user can set on top of any theme.
@@ -3226,7 +3437,7 @@ function AppearanceTab({ all, setAll, save }) {
           {
             label: "Theme",
             value: THEMES.find((t) => t.key === current)?.label || current,
-            detail: "Curated set of five",
+            detail: "Dark / light",
             tone: "ok",
           },
           {
@@ -3256,11 +3467,10 @@ function AppearanceTab({ all, setAll, save }) {
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row between" style={{ alignItems: "baseline", marginBottom: 6 }}>
           <div className="card-title" style={{ margin: 0 }}>Theme</div>
-          <small className="muted">{THEMES.length} curated</small>
+          <small className="muted">dark / light</small>
         </div>
         <small className="hint" style={{ display: "block", marginBottom: 12 }}>
-          Pick a palette - changes are instant. Custom accent below overrides
-          the theme's default colour.
+          Changes are instant. Custom accent below overrides the default violet.
         </small>
 
         <div className="theme-grid">
